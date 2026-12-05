@@ -65,6 +65,7 @@ struct AlertManagementView: View {
     var body: some View {
         List {
             alertPermissionsSection
+            UrgentLowGlucoseSettingsSection(muteExplanation: "Mute Alerts also silences this alarm.")
             if FeatureFlags.criticalAlertsEnabled {
                 muteAlertsSection
             }

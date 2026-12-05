@@ -7,6 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		B3E8C1FFC7905B8D953412B1 /* UrgentLowGlucoseSettingsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6703D852BAD35EF390216CB6 /* UrgentLowGlucoseSettingsSection.swift */; };
+		E483C063B66B56C085300E2B /* UrgentLowGlucosePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = C233D5C11DD5572D9AED6D74 /* UrgentLowGlucosePolicy.swift */; };
+		24D55B4DE47550C69CFBDAA9 /* UrgentLowGlucoseNotifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = 633CCC6F61735FF0B8982C1A /* UrgentLowGlucoseNotifier.swift */; };
 		1419606428D9550400BA86E0 /* LoopKitUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 437AFEE6203688CF008C4892 /* LoopKitUI.framework */; };
 		1419606928D9554E00BA86E0 /* LoopKitUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 437AFEE6203688CF008C4892 /* LoopKitUI.framework */; };
 		1419606A28D955BC00BA86E0 /* MockKitUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C101947127DD473C004E7EB8 /* MockKitUI.framework */; };
@@ -759,6 +762,9 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		6703D852BAD35EF390216CB6 /* UrgentLowGlucoseSettingsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UrgentLowGlucoseSettingsSection.swift; sourceTree = "<group>"; };
+		C233D5C11DD5572D9AED6D74 /* UrgentLowGlucosePolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UrgentLowGlucosePolicy.swift; sourceTree = "<group>"; };
+		633CCC6F61735FF0B8982C1A /* UrgentLowGlucoseNotifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UrgentLowGlucoseNotifier.swift; sourceTree = "<group>"; };
 		142CB7582A60BF2E0075748A /* EditMode.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = EditMode.swift; sourceTree = "<group>"; };
 		142CB75A2A60BFC30075748A /* FavoriteFoodsView.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = FavoriteFoodsView.swift; sourceTree = "<group>"; };
 		1452F4A82A851C9400F8B9E4 /* AddEditFavoriteFoodViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddEditFavoriteFoodViewModel.swift; sourceTree = "<group>"; };
@@ -1552,6 +1558,9 @@
 				1D4A3E2B2478628500FD601B /* StoredAlert+CoreDataClass.swift */,
 				1D4A3E2C2478628500FD601B /* StoredAlert+CoreDataProperties.swift */,
 				1DA649A6244126CD00F61E75 /* UserNotificationAlertScheduler.swift */,
+				6703D852BAD35EF390216CB6 /* UrgentLowGlucoseSettingsSection.swift */,
+				C233D5C11DD5572D9AED6D74 /* UrgentLowGlucosePolicy.swift */,
+				633CCC6F61735FF0B8982C1A /* UrgentLowGlucoseNotifier.swift */,
 			);
 			path = Alerts;
 			sourceTree = "<group>";
@@ -3422,6 +3431,9 @@
 				89D6953E23B6DF8A002B3066 /* PotentialCarbEntryTableViewCell.swift in Sources */,
 				89CA2B30226C0161004D9350 /* DirectoryObserver.swift in Sources */,
 				1DA649A7244126CD00F61E75 /* UserNotificationAlertScheduler.swift in Sources */,
+				B3E8C1FFC7905B8D953412B1 /* UrgentLowGlucoseSettingsSection.swift in Sources */,
+				E483C063B66B56C085300E2B /* UrgentLowGlucosePolicy.swift in Sources */,
+				24D55B4DE47550C69CFBDAA9 /* UrgentLowGlucoseNotifier.swift in Sources */,
 				439A7942211F631C0041B75F /* RootNavigationController.swift in Sources */,
 				149A28BD2A853E6C00052EDF /* CarbEntryView.swift in Sources */,
 				4F11D3C020DCBEEC006E072C /* GlucoseBackfillRequestUserInfo.swift in Sources */,

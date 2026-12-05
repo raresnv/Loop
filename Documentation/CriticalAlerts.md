@@ -1,0 +1,205 @@
+# Below-60 glucose alerts
+
+The Urgent Low Glucose section in Alert Management enables a local alert for a
+fresh sensor reading **strictly below 60 mg/dL** (about 3.3 mmol/L). The default is
+on. The alert does not change glucose data, predictions, safety limits, or dosing.
+
+Only the newest received reading is considered. Readings more than five minutes
+old, future-dated readings, manual/display-only samples, non-finite values, and
+nonpositive values do not trigger an alert. Historical/out-of-order readings and
+duplicate timestamps cannot retrigger it. There are no predicted or scheduled
+future glucose alarms in this feature.
+
+A new low can notify at most once every five minutes. A fresh reading at or above
+60 clears the delivered notification and rearms the alarm. Duplicate suppression
+and the repeat limit persist across app launches. Scheduling failures and denied
+notification permission remain retryable on another evaluation. A delayed
+authorization callback is discarded if a newer reading has recovered or the
+feature has been disabled. No notification is posted once its reading is stale.
+
+The app's Mute Alerts setting silences this alarm too. Ordinary CGM alarms remain
+independent. Keep them enabled while testing this addition.
+
+## Signing and permission
+
+Standard builds use a normal sound and Time Sensitive interruption level. They
+**cannot guarantee sound through Silent Mode or Focus**. No signing capabilities
+are added to standard builds.
+
+For genuine Critical Alerts:
+
+1. Obtain Apple's Critical Alerts entitlement for the Apple Developer team and
+   the main app identifier being signed. A different app or developer team's
+   entitlement is insufficient. Approval cannot be granted by changing code.
+2. Enable the approved capability and refresh the provisioning profile.
+3. In the repository root, run:
+
+   ```sh
+   python3 Scripts/configure-critical-alerts.py enable
+   ```
+
+   This creates ignored local entitlement/config files, preserving all existing
+   entitlements. The additional entitlement applies to the main app only, not to
+   its watch app, widgets, or frameworks. The normal Xcode/GitHub build can then
+   be used, provided these local files are present in the build checkout. For a
+   GitHub build, run this command in the workflow **after checkout and before
+   signing/building**; it must run in the Loop submodule directory. Do not commit
+   generated signing overrides or assume a local override is uploaded to GitHub.
+4. Rebuild/install, open Alert Management → Urgent Low Glucose, and tap Enable
+   Alert Permissions. Accept iOS's Critical Alerts permission. Existing users
+   also need this step; prior ordinary-notification permission is insufficient.
+5. Check that the status says Enabled. Use Play Test Alert (Loud), then verify
+   actual notification delivery on a physical iPhone with Silent Mode and Sleep
+   Focus enabled and the phone locked. Test notifications do not inject glucose
+   or change insulin settings.
+
+If critical permission is disabled, delivery falls back to a standard
+notification. The status screen reports that limitation. Apple approval and an
+enabled iPhone permission are both required for bypassing Silent Mode/Focus.
+
+To return to standard signing:
+
+```sh
+python3 Scripts/configure-critical-alerts.py disable
+```
+
+## Apple entitlement request — 24 November 2026
+
+Submitted through Apple's Critical Alert Notifications Entitlement Request form
+while signed in as the Account Holder for Overtex Core Solutions SRL.
+
+| Field | Submitted value |
+| --- | --- |
+| Developer team | `WVNWL3N9G8` |
+| Main app Bundle ID | `com.WVNWL3N9G8.loopkit.Loop` |
+| Request ID | `39545YAAVH` |
+| App type | Healthcare |
+| Frequency selection | Rarely; event-driven lows, with repeats at most every five minutes during a continuing low |
+| Status | Assigned by Apple; capability enabled on 5 December 2026 |
+| Companion LoopFollow request | `DF458GPQ9R` for `com.WVNWL3N9G8.LoopFollow` |
+
+The application describes our independently signed open-source build, the
+strictly below-60 trigger, freshness and duplicate checks, repeat limit, recovery,
+user permissions, mute/disable controls, and standard-notification fallback. It
+discloses that the app needs to be running and receiving CGM data and does not
+claim to represent the upstream maintainers.
+
+On 5 December 2026, Apple's Capability Requests page showed **Assigned** for
+request `39545YAAVH`. Critical Alerts was enabled and saved on
+`com.WVNWL3N9G8.loopkit.Loop`. The existing App Store profile was regenerated using
+its existing distribution certificate. The downloaded profile and Xcode's refreshed
+development profile both contain
+`com.apple.developer.usernotifications.critical-alerts = true`. Local Critical
+Alerts signing is now enabled for this original checkout.
+
+## Verification
+
+`bash Scripts/test-critical-alerts.sh` compiles the actual notifier and policy
+against macOS UserNotifications and tests them with a fake notification center,
+clock, and in-memory persistence. It runs both standard and critical build flags.
+No real notifications are sent and no glucose or user preferences are changed.
+
+These tests cover threshold/freshness boundaries, invalid values, duplicate and
+out-of-order readings, recovery/rearming, persistence, repeat limits, failed
+delivery/retry, revoked permission, mute behavior, asynchronous callback races,
+and isolated test notifications. They do not prove iPhone background execution,
+CGM delivery, audible playback, or successful production signing.
+
+Loop must still be running/receiving CGM data to detect new lows. A terminated
+app or disconnected sensor cannot generate a new sensor-triggered alert. Test on
+a physical iPhone before relying on it.
+
+## Verification in the original project — 24 November 2026
+
+The changes from prepared commit `5b093a01` have been applied to
+`/Users/raresn/Development/loop-dexcom/LoopWorkspace/Loop`. All 13 transferred
+files matched the prepared commit before this verification note was updated.
+The changes are uncommitted; the original Git revision and existing untracked
+`build/` directory were preserved. The prepared checkout remains unchanged.
+
+- All 24 behavioral tests passed in each of the standard and
+  `CRITICAL_ALERTS_ENABLED` configurations (48 test executions in this project).
+- The actual policy and notifier typechecked against the installed iPhoneOS SDK
+  for arm64/iOS 16.2 in both configurations.
+- Every added or modified Swift file passed syntax parsing, the Xcode project
+  passed property-list validation, and `git diff --check` passed.
+- The signing tool passed isolated enable/disable and repeated-enable checks.
+  It preserved every original entitlement and refused to overwrite unrelated
+  configuration or entitlement files. At that time, no signing overrides were enabled in the
+  original project; Apple approval and production signing were unverified. See
+  the 5 December update below.
+- Full workspace builds were attempted but Xcode rejected the workspace with
+  `is not a workspace file` while system services were restricted. A direct
+  project build progressed to dependency resolution, then failed because the
+  Swift package cache was not writable and `github.com` could not be resolved
+  to download missing packages. Neither attempt reached app compilation.
+- The settings view's direct iOS typecheck was blocked by
+  `sandbox-exec: sandbox_apply: Operation not permitted` when Xcode launched the
+  SwiftUI macro plugin. Its UI typecheck is still unverified.
+
+To continue the complete unsigned build from a local terminal with Xcode services
+and package downloads available:
+
+```sh
+cd /Users/raresn/Development/loop-dexcom/LoopWorkspace
+xcodebuild -workspace LoopWorkspace.xcworkspace -scheme Loop \
+  -destination 'generic/platform=iOS' \
+  -derivedDataPath /tmp/loop-critical-alerts-build \
+  CODE_SIGNING_ALLOWED=NO build
+```
+
+An unsigned build does not validate provisioning or audible delivery. No signed
+build was installed and no physical-iPhone audible test was performed. Follow
+the signing and permission steps above before verifying Silent Mode/Focus bypass.
+
+## Approval and signing update — 5 December 2026
+
+- Enabled the approved Critical Alerts capability for team `WVNWL3N9G8` and the
+  main app Bundle ID. Regenerated the existing App Store profile
+  `match AppStore com.WVNWL3N9G8.loopkit.Loop` (profile ID `Y2Q2W8ZH29`, UUID
+  `afcf5f58-f524-4627-afc3-c37ae99cfd53`, expires 31 August 2027). No certificate
+  was created or revoked.
+- Ran `python3 Scripts/configure-critical-alerts.py enable`. The generated,
+  ignored files preserve the original entitlements and set
+  `CRITICAL_ALERTS_ENABLED`. The ignored `LoopOverride.xcconfig` selects the
+  approved team. These local files are not uploaded to GitHub.
+- Xcode automatically refreshed the development profile (UUID
+  `1d4686f0-eaf8-4a28-92e5-f748ecdab0cb`); its entitlements include Critical Alerts.
+- Reran all 24 behavioral tests in each build configuration: 48 executions,
+  zero failures.
+
+- Xcode 27.2 fetched the missing dependencies. The **LoopWorkspace** scheme in
+  `LoopWorkspace.xcworkspace` successfully built for Any iOS Device (arm64), Debug
+  configuration. Use this workspace scheme: the standalone `Loop` scheme does
+  not build its external framework dependencies.
+- The full build required compatibility fixes, retained as uncommitted changes:
+  Loop and LoopKit watchOS deployment targets are now 9.0, since Xcode 27 no
+  longer accepts watchOS 6.1/7.1 or armv7k; TrueTime's iOS targets are now 15.0,
+  since Xcode 27 no longer accepts iOS 12. Loop's own iOS minimum stays 16.2.
+  `FavoriteFoodDetailView` initializes its `State` backing storage directly to
+  resolve the current Swift compiler's stored-property initialization error.
+  These changes do not alter glucose data or dosing logic.
+- Xcode extracted the new alert strings into `Loop/Localizable.xcstrings`.
+- The final build log confirms `CRITICAL_ALERTS_ENABLED` and the actual notifier,
+  policy, and settings view sources. The resulting `Loop.app` contains the
+  expected app/team identifiers and Critical Alerts entitlement in both its code
+  signature and its embedded development profile (expires 5 December 2027).
+  `codesign --verify --deep --strict` passed.
+
+The signed app is in Xcode's DerivedData under
+`LoopWorkspace-akzkunzdurfxmwfsdrfkepxwlnbg/Build/Products/Debug-iphoneos/Loop.app`.
+No app has been installed by this verification, and the physical-iPhone permission
+and audible Silent Mode/Focus test remain outstanding.
+
+## TestFlight release source — 5 December 2026
+
+The TestFlight port is based on Loop commit `813f07c`, pinned by
+`raresnv/LoopWorkspace` commit `a0c4a7d`, the current Loop 3.14.13 baseline.
+The Critical Alerts patch applies cleanly to that baseline. The direct SwiftUI
+State initialization fix is also included for compatibility with the current
+Swift compiler. The original local checkout remains intact.
+
+The workspace's release branch pins this Loop commit from `raresnv/Loop`, enables
+Critical Alerts after checkout, refreshes the existing Match provisioning
+profiles, and verifies the exported IPA before upload. Manual release builds do
+not run upstream synchronization.

@@ -582,6 +582,17 @@ final class DeviceDataManager {
     private func processCGMReadingResult(_ manager: CGMManager, readingResult: CGMReadingResult, completion: @escaping () -> Void) {
         switch readingResult {
         case .newData(let values):
+            // Use the newest sample only: never alarm on an older low from a
+            // backfill when a newer reading has already recovered.
+            if let latest = values.max(by: { $0.date < $1.date }),
+               !latest.wasUserEntered, !latest.isDisplayOnly {
+                let glucose = latest.quantity.doubleValue(for: .milligramsPerDeciliter)
+                DispatchQueue.main.async {
+                    UrgentLowGlucoseNotifier.shared.update(
+                        milligramsPerDeciliter: glucose, date: latest.date,
+                        muted: self.alertManager.alertMuter.shouldMuteAlert())
+                }
+            }
             loopManager.addGlucoseSamples(values) { result in
                 if case .success(let samples) = result {
                     self.analyticsServicesManager.didStoreGlucose(samples)

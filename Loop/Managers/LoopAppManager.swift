@@ -173,6 +173,7 @@ class LoopAppManager: NSObject {
         windowProvider?.window?.tintColor = .loopAccent
         OrientationLock.deviceOrientationController = self
         UNUserNotificationCenter.current().delegate = self
+        UNUserNotificationCenter.current().setNotificationCategories(NotificationManager.notificationCategories)
 
         resetLoopManager = ResetLoopManager(delegate: self)
 
@@ -577,6 +578,14 @@ extension LoopAppManager: UNUserNotificationCenterDelegate {
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+        if response.actionIdentifier == UrgentLowGlucoseNotifier.stopActionIdentifier ||
+            response.actionIdentifier == UrgentLowGlucoseNotifier.stopTestActionIdentifier {
+            DispatchQueue.main.async {
+                UrgentLowGlucoseNotifier.shared.handleAction(response.actionIdentifier, request: response.notification.request)
+                completionHandler()
+            }
+            return
+        }
         switch response.actionIdentifier {
         case NotificationManager.Action.retryBolus.rawValue:
             if  let units = response.notification.request.content.userInfo[LoopNotificationUserInfoKey.bolusAmount.rawValue] as? Double,

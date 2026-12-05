@@ -45,11 +45,47 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
     lazy private var cancellables = Set<AnyCancellable>()
 
+    private var urgentAlarmHeader: UIHostingController<UrgentLowGlucoseAlarmBanner>?
+
+    private func configureUrgentAlarmHeader() {
+        let host = UIHostingController(rootView: UrgentLowGlucoseAlarmBanner())
+        host.view.backgroundColor = .clear
+        addChild(host)
+        host.didMove(toParent: self)
+        urgentAlarmHeader = host
+        let alarm = UrgentLowGlucoseNotifier.shared
+        Publishers.CombineLatest3(alarm.$isAlarmActive, alarm.$isTestAlarmActive, alarm.$playbackIssue)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updateUrgentAlarmHeader() }
+            .store(in: &cancellables)
+    }
+
+    private func updateUrgentAlarmHeader() {
+        guard let host = urgentAlarmHeader else { return }
+        let alarm = UrgentLowGlucoseNotifier.shared
+        guard alarm.isAlarmActive || alarm.isTestAlarmActive else {
+            tableView.tableHeaderView = nil
+            return
+        }
+        let width = tableView.bounds.width
+        let size = host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude))
+        if tableView.tableHeaderView !== host.view || abs(host.view.frame.width - width) > 0.5 || abs(host.view.frame.height - size.height) > 0.5 {
+            host.view.frame = CGRect(x: 0, y: 0, width: width, height: size.height)
+            tableView.tableHeaderView = host.view
+        }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        updateUrgentAlarmHeader()
+    }
+
     override func viewDidLoad() {
 
         super.viewDidLoad()
         
         setupToolbarItems()
+        configureUrgentAlarmHeader()
         
         tableView.register(BolusProgressTableViewCell.nib(), forCellReuseIdentifier: BolusProgressTableViewCell.className)
         tableView.register(AlertPermissionsDisabledWarningCell.self, forCellReuseIdentifier: AlertPermissionsDisabledWarningCell.className)

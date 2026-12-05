@@ -86,6 +86,7 @@ public final class AlertManager {
         self.userNotificationAlertScheduler = userNotificationAlertScheduler
         self.modalAlertScheduler = modalAlertScheduler ?? InAppModalAlertScheduler(alertPresenter: alertPresenter, alertManagerResponder: self)
 
+        UrgentLowGlucoseNotifier.shared.restorePlayback(muted: self.alertMuter.shouldMuteAlert())
         bluetoothProvider.addBluetoothObserver(self, queue: .main)
 
         NotificationCenter.default.publisher(for: .LoopCompleted)
@@ -319,6 +320,7 @@ public final class AlertManager {
     // MARK: - Rescheduling Muted Alerts
 
     func rescheduleMutedAlerts(_ newValue: AlertMuter.Configuration) {
+        UrgentLowGlucoseNotifier.shared.setMuted(newValue.shouldMuteAlert())
         UserDefaults.standard.alertMuterConfiguration = newValue
         rescheduleLoopNotRunningNotifications()
 

@@ -20,7 +20,7 @@ enum NotificationManager {
 }
 
 extension NotificationManager {
-    private static var notificationCategories: Set<UNNotificationCategory> {
+    static var notificationCategories: Set<UNNotificationCategory> {
         var categories = [UNNotificationCategory]()
 
         let retryBolusAction = UNNotificationAction(
@@ -49,7 +49,7 @@ extension NotificationManager {
             options: .customDismissAction
         ))
 
-        return Set(categories)
+        return Set(categories).union(UrgentLowGlucoseNotifier.notificationCategories)
     }
 
     static func getAuthorization(_ completion: @escaping (UNAuthorizationStatus) -> Void) {

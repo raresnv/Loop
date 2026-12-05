@@ -47,9 +47,28 @@ Implementation verification before release:
   whitespace checks pass.
 - Local full app builds are blocked by sandboxed Xcode workspace services
   (`is not a workspace file`); direct SwiftUI typechecking is blocked by its
-  macro plugin sandbox. Full app compilation and production signing are being
-  verified through the existing GitHub TestFlight workflows.
+  macro plugin sandbox. Full Release archives and production signing passed through the existing
+  GitHub TestFlight workflows for both apps; see the release results below.
 - No physical-iPhone audible test has been performed by this implementation.
+
+### Continuous-alarm TestFlight release
+
+- Loop **3.14.13 (61)** was built by
+  [GitHub run 47531314956](https://github.com/raresnv/LoopWorkspace/actions/runs/47531314956)
+  from workspace `09a0f6d`, pinning Loop `6f1210f9`. The full Release archive
+  passed. The exported IPA's code signature and provisioning profile both contain
+  Critical Alerts. Upload completed at 14:53 UTC on 5 December; processing and
+  distribution completed at 15:01 UTC.
+- App Store Connect shows **Approved** and **Testing** in Internal Testers.
+  [Build 61 in App Store Connect](https://appstoreconnect.apple.com/teams/24bb299b-1637-46dc-a1c0-acbde89e9955/apps/6807124662/testflight/ios/b1e7a16a-415c-4585-8299-0e45a032e542).
+- Companion LoopFollow **8.0.0 (9)** is also approved and Testing, from
+  [run 47531292133](https://github.com/raresnv/LoopFollow/actions/runs/47531292133).
+- Neither iPhone app was installed or tested audibly by the agent. Update from
+  TestFlight and use the continuous test and physical-device checklist above.
+
+Default-branch promotion is awaiting explicit approval. Automatic approval review
+blocked the new feature's direct `main` update; no default branch was changed.
+The verified feature-branch TestFlight releases are available independently.
 
 Current behavior supersedes the notification-only recovery behavior described
 in the original implementation notes below. No dosing or glucose-storage code

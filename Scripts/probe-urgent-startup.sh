@@ -109,7 +109,7 @@ container=$(xcrun simctl get_app_container "$probe_device" com.loopkit.startupPr
 for attempt in $(seq 1 30); do
   if [[ -f "$container/Documents/probe-result.txt" ]]; then
     cat "$container/Documents/probe-result.txt"
-    if head -c 4 "$container/Documents/probe-result.txt" | rg -q '^PASS'; then exit 0; else exit 1; fi
+    if [[ "$(head -c 4 "$container/Documents/probe-result.txt")" == "PASS" ]]; then exit 0; else exit 1; fi
   fi
   sleep 1
 done

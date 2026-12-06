@@ -64,7 +64,11 @@ final class StatusTableViewController: LoopChartsTableViewController {
         guard let host = urgentAlarmHeader else { return }
         let alarm = UrgentLowGlucoseNotifier.shared
         guard alarm.isAlarmActive || alarm.isTestAlarmActive else {
-            tableView.tableHeaderView = nil
+            // Assigning even a nil header during layout invalidates the table's
+            // layout again. Remove our banner only when it is actually installed.
+            if tableView.tableHeaderView === host.view {
+                tableView.tableHeaderView = nil
+            }
             return
         }
         let width = tableView.bounds.width

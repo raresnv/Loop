@@ -28,6 +28,25 @@ restored. Repeat from a nonzero starting volume, with Mute Alerts, phone lock,
 Silent Mode, Sleep Focus and the intended Bluetooth/headphone route. System logs
 use the `UrgentLowAudio` prefix; verified volume has its own actual-value entry.
 
+### Maximum-volume release: Loop 3.14.13 (63)
+
+- Loop source: `d8d80656a63507cde1b8ebbc2fa7fbf6c50307c3`; release workspace:
+  `e8776a2ad4ebeab48b9c4ded99ee610c56286e4e`.
+- [Hosted regression and iPhone-SDK checks](https://github.com/raresnv/Loop/actions/runs/47640138054)
+  passed: 44 notifier/policy tests in each build configuration and 19 playback and
+  volume-controller tests, for 107 executions. The iOS backend typecheck passed
+  with an iOS 16.2 target. The Xcode project passed plist validation locally.
+- [Signed TestFlight release](https://github.com/raresnv/LoopWorkspace/actions/runs/47640162520),
+  build job `146053026292`, checked out the exact Loop commit above and repeated
+  all 107 tests. The full Release archive passed; the exported IPA was verified as
+  **3.14.13 (63)** with Critical Alerts in its signature and provisioning profile.
+- On 6 December 2026, signing verification completed at 10:58 UTC, Apple upload at
+  11:01 UTC, and processing and tester distribution at 11:09 UTC. No external
+  tester notification emails were requested (`notify_external_testers: false`).
+- The user confirmed the companion LoopFollow build 11 worked before requesting
+  this port. Loop's physical-iPhone volume, continuous playback, locked-phone and
+  restoration checks still need to be performed after installing build 63.
+
 ## Continuous alarm — 5 December 2026
 
 A fresh reading strictly below 60 mg/dL starts a looping app-owned sound alongside

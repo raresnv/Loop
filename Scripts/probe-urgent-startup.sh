@@ -79,8 +79,26 @@ xcrun swiftc -parse-as-library -sdk "$(xcrun --sdk iphonesimulator --show-sdk-pa
 codesign --force --sign - "$app"
 xcrun simctl list runtimes --json > "$probe_root/runtimes.json"
 xcrun simctl list devicetypes --json > "$probe_root/types.json"
-runtime_id=$(python3 -c 'import json,sys; print([r["identifier"] for r in json.load(open(sys.argv[1]))["runtimes"] if r.get("isAvailable") and r["identifier"].startswith("com.apple.CoreSimulator.SimRuntime.iOS-")][-1])' "$probe_root/runtimes.json")
-device_type=$(python3 -c 'import json,sys; print([r["identifier"] for r in json.load(open(sys.argv[1]))["devicetypes"] if r["name"].startswith("iPhone")][-1])' "$probe_root/types.json")
+xcrun simctl list devices available --json > "$probe_root/devices.json"
+python3 - "$probe_root" > "$probe_root/selection.txt" <<'PYSELECT'
+import json, pathlib, sys
+p=pathlib.Path(sys.argv[1])
+runtimes=json.loads((p/'runtimes.json').read_text())['runtimes']
+types=json.loads((p/'types.json').read_text())['devicetypes']
+devices=json.loads((p/'devices.json').read_text())['devices']
+for runtime in sorted(runtimes,key=lambda r: tuple(map(int,r['version'].split('.'))),reverse=True):
+    if not runtime.get('isAvailable') or 'SimRuntime.iOS-' not in runtime['identifier']: continue
+    if int(runtime['version'].split('.')[0]) < 18: continue
+    for device in devices.get(runtime['identifier'],[]):
+        if not device.get('isAvailable') or not device['name'].startswith('iPhone'): continue
+        model=next((t for t in types if t['name']==device['name']),None)
+        if model:
+            print(runtime['identifier']); print(model['identifier']); sys.exit(0)
+raise SystemExit('No existing compatible iPhone/runtime pair is available')
+PYSELECT
+runtime_id=$(sed -n '1p' "$probe_root/selection.txt")
+device_type=$(sed -n '2p' "$probe_root/selection.txt")
+echo "Simulator selection: $device_type / $runtime_id"
 probe_device=$(xcrun simctl create "Loop startup regression" "$device_type" "$runtime_id")
 trap 'xcrun simctl shutdown "$probe_device" >/dev/null 2>&1 || true; xcrun simctl delete "$probe_device" >/dev/null 2>&1 || true; rm -rf "$probe_root"' EXIT
 xcrun simctl boot "$probe_device"

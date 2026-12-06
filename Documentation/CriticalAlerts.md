@@ -1,5 +1,58 @@
 # Below-60 glucose alerts
 
+## Release-version correction — 6 December 2026
+
+The affected iPhone reported **3.14.15 (62)** and **Play Test Alert (Loud)**,
+with one notification sound and no Stop button. This was the notification-only
+implementation, not a failed continuous player. The automatic main-branch run
+[47623812254](https://github.com/raresnv/LoopWorkspace/actions/runs/47623812254)
+published build 62 from Loop `d47e0c882447b635979dce8ba71f1c86d744de90`.
+The later continuous-alarm build 63 was published under the lower marketing
+version **3.14.13**, leaving a release-version mismatch for the installed app.
+
+The replacement workspace incorporates the current main branch's **3.14.15**
+version and all its dependency pins and workspace updates, keeps the continuous
+Loop implementation, and sets a minimum release build number of **64**. The alarm
+release changes the Loop submodule pin and Fastlane's build floor and release
+notes. The workspace also provides a read-only check of existing internal
+TestFlight access, without rebuilding or changing testers. The alarm port does
+not alter glucose or insulin-dosing source code. This avoids relabeling the older
+workspace while discarding updates already present in the user's build 62.
+
+[LoopWorkspace PR #1](https://github.com/raresnv/LoopWorkspace/pull/1) prepares the
+same implementation for automatic main-branch releases. It remains unmerged until
+explicit approval to update main. Publishing a feature-branch build alone does
+not change the source used by future scheduled main-branch builds.
+
+### Corrected release: Loop 3.14.15 (64)
+
+- [Signed release run](https://github.com/raresnv/LoopWorkspace/actions/runs/47652870312),
+  build job `146093057713`, used workspace
+  `76624bc39c2473f160cdf3479dfdcdac0f93e62c` and Loop
+  `b2ca082fcf2c618091442edbb5312a7445721f8f` (same app code as build 63).
+- All 107 tests passed again: 44 notifier/policy tests in each configuration and
+  19 playback/volume tests. The full Release archive passed. The exported IPA was
+  verified as **3.14.15 (64)** with Critical Alerts in its signature and profile.
+- On 6 December 2026, signing verification completed at 13:14 UTC, upload at
+  13:17 UTC and Apple processing at 13:32 UTC. The final external-distribution
+  step failed because another build in this version was already in beta review;
+  this was not an archive, signing or processing failure.
+- [Read-only Apple API verification](https://github.com/raresnv/LoopWorkspace/actions/runs/47655958380),
+  job `146102280954`, succeeded at 13:36 UTC. Build
+  `4bc3ceaa-9d5c-43bc-9502-cdb65c5f8084` is **VALID**, its internal state is
+  **IN_BETA_TESTING**, and the existing **Internal Testers** group contains it
+  with access to all builds. No testers or group permissions were changed.
+- The external state remains **READY_FOR_BETA_SUBMISSION**. The blocking older
+  build **3.14.15 (62)** is **WAITING_FOR_REVIEW**; it was not expired or withdrawn.
+  Internal testers can install build 64 independently of that external review.
+- Apple's delivery email listed Mac/Apple Vision Pro HealthKit-compatibility
+  warnings (ITMS-90863/ITMS-90984) and stated that delivery succeeded. HealthKit's
+  device requirement was preserved. No iPhone validation failure was reported.
+- After updating from build 62, confirm **3.14.15 (64)** and the new **Play
+  Continuous Test Alarm (Loud)** label. Starting it should show the active-alarm
+  panel and **Stop Test Alarm**. Repeat the one-minute, zero-media-volume test
+  and verify Stop restores the previous volume. Physical-device checks remain.
+
 ## Maximum media volume and playback recovery — 6 December 2026
 
 Ported the maximum-volume behavior confirmed by the user in LoopFollow build 11.

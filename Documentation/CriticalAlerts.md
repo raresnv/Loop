@@ -1,5 +1,64 @@
 # Below-60 glucose alerts
 
+## Black-screen startup correction — 6 December 2026
+
+After installing build 64, the user reported Loop remaining on a black screen
+instead of returning to the iPhone Home Screen. The new Home-screen banner's
+`viewDidLayoutSubviews` callback called `updateUrgentAlarmHeader`, which assigned
+`tableHeaderView = nil` even when no banner was installed. UITableView invalidates
+layout on that assignment, causing another callback and repeated invalidation.
+
+An isolated native UIKit simulator app executes the production banner-controller
+methods and the actual notifier, SwiftUI banner and audio components. It uses its
+own app container, with no glucose store, dosing engine or real patient data.
+[The failing reproduction](https://github.com/raresnv/LoopWorkspace/actions/runs/47657220334),
+job `146106334148`, detected more than 250 layout passes and did not complete the
+startup/active/stopped sequence. Build 64 should be rolled back to working build
+62 until the corrected release is installed; keep the app installed to retain data.
+
+The fix in Loop `0b8c5090` removes the header only when that exact banner view is
+currently installed. Idle layout becomes a no-op, and Stop removes the banner
+once. Alert thresholds, acknowledgement timing and audio behavior are unchanged.
+
+[The native regression passed after the fix](https://github.com/raresnv/LoopWorkspace/actions/runs/47658674452),
+job `146110947088`: startup, the active Stop banner and stopped layout remained
+responsive with **5 layout passes**. All 107 policy/alarm/playback/volume checks
+also pass. This isolated UIKit test is now required before every normal Release
+archive. It does not substitute for launching the full app on the affected iPhone.
+No replacement will upload when this native regression fails.
+
+Internal-only release mode avoids submitting another external beta review while
+older build 62 remains waiting for review. After processing, the workflow reads
+the exported IPA's actual version/build and verifies readiness and existing-group
+membership through Apple's API. It does not add testers, change permissions,
+expire older builds or withdraw their reviews.
+
+### Startup-fix release: Loop 3.14.15 (65)
+
+- [Release pipeline](https://github.com/raresnv/LoopWorkspace/actions/runs/47658674452)
+  passed, including native UIKit regression job `146110947088` and signed build
+  job `146112964488`. The native gate tested Loop
+  `0b8c50907da8c7257ad1d9bb0c4241d59ee8540a` and completed with 5 layout passes.
+- The archive checkout used the same Loop commit and workspace
+  `6235f3377ba657b705b779a5124f02cb9583908b`. Workflow-head metadata remains
+  `7ea6637`; the later workspace commit only updated the release notes before the
+  archive job checked out the branch. All 107 checks passed again before archive.
+- The exported IPA was verified as **3.14.15 (65)** with Critical Alerts in its
+  signature and provisioning profile at 14:23 UTC on 6 December 2026. Upload
+  completed at 14:26 UTC, Apple processing at 14:40 UTC and internal distribution
+  at 14:40 UTC. No external review was submitted for this hotfix.
+- The final read-only API check verified build
+  `2c1dfe19-d7f9-491a-a7f9-d9d6e49ee35a` as **VALID**, **IN_BETA_TESTING**, and
+  included in the existing **Internal Testers** group, which has access to all
+  builds. The external state remains **READY_FOR_BETA_SUBMISSION**. Existing build
+  62's **WAITING_FOR_REVIEW** status was not changed.
+- Install build 65 over the existing app and confirm that Home opens. Then start
+  **Play Continuous Test Alarm (Loud)** from Alert Management → Urgent Low Glucose
+  and verify the alarm and Stop control. Native component verification passed;
+  launching the full app on the affected iPhone still requires this user check.
+- PR #1 remains a draft pending the affected-device launch check and explicit
+  approval to promote the implementation to main. No default branch was updated.
+
 ## Release-version correction — 6 December 2026
 
 The affected iPhone reported **3.14.15 (62)** and **Play Test Alert (Loud)**,

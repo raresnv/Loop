@@ -33,6 +33,8 @@ final class FakeSound: UrgentLowAlarmSound {
     var starts = 0
     var stops = 0
     var error: String?
+    var issueHandler: ((String?) -> Void)?
+    func setPlaybackIssueHandler(_ handler: @escaping (String?) -> Void) { issueHandler = handler }
     func start() -> String? { starts += 1; return error }
     func stop() { stops += 1 }
 }
@@ -365,6 +367,33 @@ test("deferred low cannot undo a later mute") {
     f.notifier.setMuted(true)
     f.center.addCompletions[0](nil); drain()
     check(f.sound.starts == 1, "deferred reading cannot resume muted audio")
+}
+
+test("speech completion must preserve the audio session for an active alarm") {
+    let f = Fixture(); f.update(50); drain()
+    check(f.notifier.requiresAudioSession, "latched alarm owns the session")
+    f.notifier.setMuted(true)
+    check(!f.notifier.requiresAudioSession, "mute releases the audio requirement")
+    f.notifier.setMuted(false)
+    check(f.notifier.requiresAudioSession, "unmute requests audio again")
+    f.notifier.acknowledge()
+    check(!f.notifier.requiresAudioSession, "Stop releases the audio requirement")
+}
+test("continuous test also protects the shared session until Stop") {
+    let f = Fixture(); f.notifier.sendTestAlert { _ in }; drain()
+    check(f.notifier.requiresAudioSession, "test owns the session")
+    f.notifier.stopTestAlarm()
+    check(!f.notifier.requiresAudioSession, "test Stop releases the session")
+}
+
+test("playback health updates reach the UI only while the alarm needs audio") {
+    let f = Fixture(); f.update(50); drain()
+    f.sound.issueHandler?("Playback paused")
+    check(f.notifier.playbackIssue == "Playback paused", "asynchronous playback loss is visible")
+    f.sound.issueHandler?(nil)
+    check(f.notifier.playbackIssue == nil, "recovery clears the error without new glucose")
+    f.notifier.acknowledge(); f.sound.issueHandler?("Obsolete failure")
+    check(f.notifier.playbackIssue == nil, "late audio error cannot reappear after Stop")
 }
 
 print("\(count) tests, \(failures) failures; critical build: \(UrgentLowGlucoseNotifier.criticalAlertsBuildEnabled)")

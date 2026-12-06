@@ -18,3 +18,5 @@ for configuration in standard critical; do
         -o "$test_dir/tests"
     "$test_dir/tests"
 done
+
+bash "$repo_root/Scripts/test-urgent-low-playback.sh"

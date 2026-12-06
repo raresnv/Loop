@@ -8,6 +8,8 @@
 
 /* Begin PBXBuildFile section */
 		CB737450D842522226FD29B4 /* UrgentLowGlucoseAlarm.wav in Resources */ = {isa = PBXBuildFile; fileRef = 8E5ECC88032C06F3AB9C732C /* UrgentLowGlucoseAlarm.wav */; };
+		6AF0CB6501CD42EFBA158289 /* UrgentLowGlucosePlaybackRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA50263980BA41EB9D2F38FE /* UrgentLowGlucosePlaybackRecovery.swift */; };
+		9F3DDC0844124F439032C32B /* UrgentLowGlucoseVolumeOverride.swift in Sources */ = {isa = PBXBuildFile; fileRef = B45B50660186445AB44504D5 /* UrgentLowGlucoseVolumeOverride.swift */; };
 		1338E9F49FB4DB3EAC11FFFE /* UrgentLowGlucoseAlarmSound.swift in Sources */ = {isa = PBXBuildFile; fileRef = 793850C1D2F851C8EFB7E521 /* UrgentLowGlucoseAlarmSound.swift */; };
 		B3E8C1FFC7905B8D953412B1 /* UrgentLowGlucoseSettingsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6703D852BAD35EF390216CB6 /* UrgentLowGlucoseSettingsSection.swift */; };
 		E483C063B66B56C085300E2B /* UrgentLowGlucosePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = C233D5C11DD5572D9AED6D74 /* UrgentLowGlucosePolicy.swift */; };
@@ -765,6 +767,8 @@
 
 /* Begin PBXFileReference section */
 		8E5ECC88032C06F3AB9C732C /* UrgentLowGlucoseAlarm.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = UrgentLowGlucoseAlarm.wav; sourceTree = "<group>"; };
+		FA50263980BA41EB9D2F38FE /* UrgentLowGlucosePlaybackRecovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UrgentLowGlucosePlaybackRecovery.swift; sourceTree = "<group>"; };
+		B45B50660186445AB44504D5 /* UrgentLowGlucoseVolumeOverride.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UrgentLowGlucoseVolumeOverride.swift; sourceTree = "<group>"; };
 		793850C1D2F851C8EFB7E521 /* UrgentLowGlucoseAlarmSound.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UrgentLowGlucoseAlarmSound.swift; sourceTree = "<group>"; };
 		6703D852BAD35EF390216CB6 /* UrgentLowGlucoseSettingsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UrgentLowGlucoseSettingsSection.swift; sourceTree = "<group>"; };
 		C233D5C11DD5572D9AED6D74 /* UrgentLowGlucosePolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UrgentLowGlucosePolicy.swift; sourceTree = "<group>"; };
@@ -1566,6 +1570,8 @@
 				C233D5C11DD5572D9AED6D74 /* UrgentLowGlucosePolicy.swift */,
 				633CCC6F61735FF0B8982C1A /* UrgentLowGlucoseNotifier.swift */,
 				8E5ECC88032C06F3AB9C732C /* UrgentLowGlucoseAlarm.wav */,
+				FA50263980BA41EB9D2F38FE /* UrgentLowGlucosePlaybackRecovery.swift */,
+				B45B50660186445AB44504D5 /* UrgentLowGlucoseVolumeOverride.swift */,
 				793850C1D2F851C8EFB7E521 /* UrgentLowGlucoseAlarmSound.swift */,
 			);
 			path = Alerts;
@@ -3441,6 +3447,8 @@
 				B3E8C1FFC7905B8D953412B1 /* UrgentLowGlucoseSettingsSection.swift in Sources */,
 				E483C063B66B56C085300E2B /* UrgentLowGlucosePolicy.swift in Sources */,
 				24D55B4DE47550C69CFBDAA9 /* UrgentLowGlucoseNotifier.swift in Sources */,
+				6AF0CB6501CD42EFBA158289 /* UrgentLowGlucosePlaybackRecovery.swift in Sources */,
+				9F3DDC0844124F439032C32B /* UrgentLowGlucoseVolumeOverride.swift in Sources */,
 				1338E9F49FB4DB3EAC11FFFE /* UrgentLowGlucoseAlarmSound.swift in Sources */,
 				439A7942211F631C0041B75F /* RootNavigationController.swift in Sources */,
 				149A28BD2A853E6C00052EDF /* CarbEntryView.swift in Sources */,

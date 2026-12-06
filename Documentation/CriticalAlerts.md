@@ -1,5 +1,33 @@
 # Below-60 glucose alerts
 
+## Maximum media volume and playback recovery — 6 December 2026
+
+Ported the maximum-volume behavior confirmed by the user in LoopFollow build 11.
+Real urgent-low alarms and the continuous test request 100% system media volume,
+verify the observed output volume, and restore the previous volume on Stop or
+Mute. Recovery preserves the original volume snapshot. Stop cancels queued
+volume checks and playback recovery. The in-app Mute Alerts setting still applies.
+
+The player now checks actual playback and retries after session loss, including
+when iOS never delivers an interruption-ended event. Playback and volume issues
+reach the active-alarm UI without waiting for another glucose reading. The same
+production recovery and volume controllers and regression cases are used in both
+apps. Loop has no ordinary-alarm media-volume override requiring snapshot handoff.
+No glucose, insulin dosing, threshold or five-minute acknowledgement logic changes.
+
+AVAudioSession.outputVolume is read-only. The MPVolumeView/UISlider request is
+verified against actual output volume (at least 98%), with three bounded attempts
+and a visible manual-volume instruction if refused. iOS and the current output
+route can limit or reject the request; physical-iPhone testing remains necessary.
+No private system-volume setter or silent audio keepalive is used.
+
+After updating, set media volume to zero and start **Play Continuous Test Alarm
+(Loud)** in Alert Management → Urgent Low Glucose. Confirm maximum volume and at
+least one minute of repeating sound, then press Stop and confirm zero volume is
+restored. Repeat from a nonzero starting volume, with Mute Alerts, phone lock,
+Silent Mode, Sleep Focus and the intended Bluetooth/headphone route. System logs
+use the `UrgentLowAudio` prefix; verified volume has its own actual-value entry.
+
 ## Continuous alarm — 5 December 2026
 
 A fresh reading strictly below 60 mg/dL starts a looping app-owned sound alongside

@@ -79,6 +79,7 @@ class LoopAppManager: NSObject {
     private var alertPermissionsChecker: AlertPermissionsChecker!
     private var supportManager: SupportManager!
     private var settingsManager: SettingsManager!
+    private var pendingRemoteNotificationRegistration: Result<Data, Error>?
     private var loggingServicesManager = LoggingServicesManager()
     private var analyticsServicesManager = AnalyticsServicesManager()
     private(set) var testingScenariosManager: TestingScenariosManager?
@@ -128,6 +129,8 @@ class LoopAppManager: NSObject {
         resumeLaunch()
     }
 
+    var isInInitialState: Bool { state == .initialize }
+
     var isLaunchPending: Bool { state == .checkProtectedDataAvailable }
 
     var isLaunchComplete: Bool { state == .launchComplete }
@@ -145,8 +148,10 @@ class LoopAppManager: NSObject {
         if state == .launchHomeScreen {
             launchHomeScreen()
         }
-        
-        askUserToConfirmLoopReset()
+
+        if isLaunchComplete {
+            askUserToConfirmLoopReset()
+        }
     }
 
     private func checkProtectedDataAvailable() {
@@ -168,6 +173,7 @@ class LoopAppManager: NSObject {
         windowProvider?.window?.tintColor = .loopAccent
         OrientationLock.deviceOrientationController = self
         UNUserNotificationCenter.current().delegate = self
+        UNUserNotificationCenter.current().setNotificationCategories(NotificationManager.notificationCategories)
 
         resetLoopManager = ResetLoopManager(delegate: self)
 
@@ -192,6 +198,10 @@ class LoopAppManager: NSObject {
         settingsManager = SettingsManager(cacheStore: cacheStore,
                                                expireAfter: localCacheDuration,
                                                alertMuter: alertManager.alertMuter)
+        if let result = pendingRemoteNotificationRegistration {
+            pendingRemoteNotificationRegistration = nil
+            settingsManager.remoteNotificationRegistrationDidFinish(result)
+        }
 
         deviceDataManager = DeviceDataManager(pluginManager: pluginManager,
                                               alertManager: alertManager,
@@ -219,7 +229,8 @@ class LoopAppManager: NSObject {
         supportManager = SupportManager(pluginManager: pluginManager,
                                         deviceSupportDelegate: deviceDataManager,
                                         servicesManager: deviceDataManager.servicesManager,
-                                        alertIssuer: alertManager)
+                                        alertIssuer: alertManager,
+                                        criticalEventLogExporterFactory: deviceDataManager.criticalEventLogExportManager)
         
         setWhitelistedDevices()
 
@@ -251,7 +262,23 @@ class LoopAppManager: NSObject {
             analyticsServicesManager.identifyWorkspaceGitRevision(workspaceGitRevision)
         }
 
-        analyticsServicesManager.identify("Dosing Strategy", value: settingsManager.loopSettings.automaticDosingStrategy.analyticsValue)
+        analyticsServicesManager.stateProvider = { [settingsManager = settingsManager!] in
+            AnalyticsState(
+                closedLoop: settingsManager.loopSettings.dosingEnabled,
+                dosingStrategy: settingsManager.loopSettings.automaticDosingStrategy.analyticsValue,
+                integralRetrospectiveCorrection: UserDefaults.standard.integralRetrospectiveCorrectionEnabled,
+                glucoseBasedPartialApplication: UserDefaults.standard.glucoseBasedApplicationFactorEnabled
+            )
+        }
+        analyticsServicesManager.identifyState()
+        if let pumpManager = deviceDataManager.pumpManager {
+            analyticsServicesManager.identifyPumpType(pumpManager.pluginIdentifier)
+            analyticsServicesManager.identifyPumpModel(pumpManager.status.device.model)
+        }
+        if let cgmManager = deviceDataManager.cgmManager {
+            analyticsServicesManager.identifyCGMType(cgmManager.pluginIdentifier)
+            analyticsServicesManager.identifyCGMModel(cgmManager.cgmManagerStatus.device?.model)
+        }
         let serviceNames = deviceDataManager.servicesManager.activeServices.map { $0.pluginIdentifier }
         analyticsServicesManager.identify("Services", array: serviceNames)
 
@@ -315,6 +342,10 @@ class LoopAppManager: NSObject {
         self.state = state.next
 
         alertManager.playbackAlertsFromPersistence()
+
+        if let rootViewController = rootViewController {
+            DevelopmentBranchAlerter.alertIfNeeded(viewControllerToPresentFrom: rootViewController)
+        }
     }
 
     // MARK: - Life Cycle
@@ -336,6 +367,11 @@ class LoopAppManager: NSObject {
     func remoteNotificationRegistrationDidFinish(_ result: Result<Data,Error>) {
         if case .success(let token) = result {
             log.default("DeviceToken: %{public}@", token.hexadecimalString)
+        }
+        // Can arrive while the launch is deferred until protected data is available
+        guard let settingsManager else {
+            pendingRemoteNotificationRegistration = result
+            return
         }
         settingsManager.remoteNotificationRegistrationDidFinish(result)
     }
@@ -523,7 +559,9 @@ extension LoopAppManager: UNUserNotificationCenterDelegate {
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         switch notification.request.identifier {
         // TODO: Until these notifications are converted to use the new alert system, they shall still show in the foreground
-        case LoopNotificationCategory.bolusFailure.rawValue,
+        case UrgentLowGlucoseNotifier.notificationIdentifier,
+             UrgentLowGlucoseNotifier.testIdentifier,
+             LoopNotificationCategory.bolusFailure.rawValue,
              LoopNotificationCategory.pumpBatteryLow.rawValue,
              LoopNotificationCategory.pumpExpired.rawValue,
              LoopNotificationCategory.pumpFault.rawValue,
@@ -540,6 +578,14 @@ extension LoopAppManager: UNUserNotificationCenterDelegate {
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+        if response.actionIdentifier == UrgentLowGlucoseNotifier.stopActionIdentifier ||
+            response.actionIdentifier == UrgentLowGlucoseNotifier.stopTestActionIdentifier {
+            DispatchQueue.main.async {
+                UrgentLowGlucoseNotifier.shared.handleAction(response.actionIdentifier, request: response.notification.request)
+                completionHandler()
+            }
+            return
+        }
         switch response.actionIdentifier {
         case NotificationManager.Action.retryBolus.rawValue:
             if  let units = response.notification.request.content.userInfo[LoopNotificationUserInfoKey.bolusAmount.rawValue] as? Double,

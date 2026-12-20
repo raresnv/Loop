@@ -1,0 +1,28 @@
+name: Verify urgent-low audio recovery
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/critical-low-glucose-alerts]
+    paths:
+      - 'Loop/Managers/Alerts/UrgentLowGlucose*.swift'
+      - 'Scripts/**'
+      - '.github/workflows/test_urgent_low_audio.yml'
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Test notifications, acknowledgement and actual playback recovery
+        run: bash Scripts/test-critical-alerts.sh
+      - name: Typecheck iOS playback implementation
+        run: |
+          xcrun swiftc -typecheck -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -target arm64-apple-ios16.2 -module-cache-path "$RUNNER_TEMP/urgent-low-typecheck" \
+            -DCRITICAL_ALERTS_ENABLED \
+            Loop/Managers/Alerts/UrgentLowGlucosePolicy.swift \
+            Loop/Managers/Alerts/UrgentLowGlucoseNotifier.swift \
+            Loop/Managers/Alerts/UrgentLowGlucosePlaybackRecovery.swift \
+            Loop/Managers/Alerts/UrgentLowGlucoseVolumeOverride.swift \
+            Loop/Managers/Alerts/UrgentLowGlucoseAlarmSound.swift

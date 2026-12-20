@@ -7,8 +7,10 @@
 //
 
 import SwiftUI
+import LoopCore
 import LoopKit
 import LoopKitUI
+import HealthKit
 
 struct AlertManagementView: View {
     @Environment(\.appName) private var appName
@@ -63,6 +65,7 @@ struct AlertManagementView: View {
     var body: some View {
         List {
             alertPermissionsSection
+            UrgentLowGlucoseSettingsSection(muteExplanation: "Mute Alerts also silences this alarm.")
             if FeatureFlags.criticalAlertsEnabled {
                 muteAlertsSection
             }
@@ -156,6 +159,11 @@ struct AlertManagementView: View {
                             .foregroundColor(.critical)
                     }
                 }
+            }
+            
+            NavigationLink(destination: LiveActivityManagementView())
+            {
+                    Text(NSLocalizedString("Live activity", comment: "Alert Permissions live activity"))
             }
         }
     }

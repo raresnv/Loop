@@ -9,6 +9,7 @@
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>com.loopkit.background-task.critical-event-log.historical-export</string>
+		<string>com.loopkit.background-task.linx-direct.app-refresh</string>
 	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
@@ -104,6 +105,7 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>bluetooth-central</string>
+		<string>fetch</string>
 		<string>processing</string>
 		<string>remote-notification</string>
 		<string>audio</string>

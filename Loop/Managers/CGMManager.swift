@@ -10,17 +10,20 @@ import LoopKitUI
 import MockKit
 
 let staticCGMManagersByIdentifier: [String: CGMManager.Type] = [
+    LinxHealthCGMManager.pluginIdentifier: LinxHealthCGMManager.self,
     MockCGMManager.pluginIdentifier: MockCGMManager.self
 ]
 
 var availableStaticCGMManagers: [CGMManagerDescriptor] {
+    var managers = [
+        CGMManagerDescriptor(identifier: LinxHealthCGMManager.pluginIdentifier, localizedTitle: LinxHealthCGMManager.localizedTitle)
+    ]
+
     if FeatureFlags.allowSimulators {
-        return [
-            CGMManagerDescriptor(identifier: MockCGMManager.pluginIdentifier, localizedTitle: MockCGMManager.localizedTitle)
-        ]
-    } else {
-        return []
+        managers.append(CGMManagerDescriptor(identifier: MockCGMManager.pluginIdentifier, localizedTitle: MockCGMManager.localizedTitle))
     }
+
+    return managers
 }
 
 func CGMManagerFromRawValue(_ rawValue: [String: Any]) -> CGMManager? {

@@ -595,6 +595,10 @@
 		E9C58A7E24DB529A00487A17 /* dynamic_glucose_effect_partially_observed.json in Resources */ = {isa = PBXBuildFile; fileRef = E9C58A7924DB529A00487A17 /* dynamic_glucose_effect_partially_observed.json */; };
 		E9C58A7F24DB529A00487A17 /* counteraction_effect_falling_glucose.json in Resources */ = {isa = PBXBuildFile; fileRef = E9C58A7A24DB529A00487A17 /* counteraction_effect_falling_glucose.json */; };
 		E9C58A8024DB529A00487A17 /* insulin_effect.json in Resources */ = {isa = PBXBuildFile; fileRef = E9C58A7B24DB529A00487A17 /* insulin_effect.json */; };
+		F00D00012F4E000100000001 /* LinxHealthCGMManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D00012F4E000100000002 /* LinxHealthCGMManager.swift */; };
+		F00D00012F4E000100000003 /* LinxHealthSourceTrustTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D00012F4E000100000004 /* LinxHealthSourceTrustTests.swift */; };
+		F00D00022F4E000100000001 /* LinxDirectDatabaseReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D00022F4E000100000002 /* LinxDirectDatabaseReader.swift */; };
+		F00D00022F4E000100000003 /* LinxDirectDatabaseReaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D00022F4E000100000004 /* LinxDirectDatabaseReaderTests.swift */; };
 		FADE0001000000000000DE02 /* DevelopmentBranchAlerter.swift in Sources */ = {isa = PBXBuildFile; fileRef = FADE0001000000000000DE01 /* DevelopmentBranchAlerter.swift */; };
 /* End PBXBuildFile section */
 
@@ -1418,6 +1422,10 @@
 		E9C58A7924DB529A00487A17 /* dynamic_glucose_effect_partially_observed.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = dynamic_glucose_effect_partially_observed.json; sourceTree = "<group>"; };
 		E9C58A7A24DB529A00487A17 /* counteraction_effect_falling_glucose.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = counteraction_effect_falling_glucose.json; sourceTree = "<group>"; };
 		E9C58A7B24DB529A00487A17 /* insulin_effect.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = insulin_effect.json; sourceTree = "<group>"; };
+		F00D00012F4E000100000002 /* LinxHealthCGMManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinxHealthCGMManager.swift; sourceTree = "<group>"; };
+		F00D00012F4E000100000004 /* LinxHealthSourceTrustTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinxHealthSourceTrustTests.swift; sourceTree = "<group>"; };
+		F00D00022F4E000100000002 /* LinxDirectDatabaseReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinxDirectDatabaseReader.swift; sourceTree = "<group>"; };
+		F00D00022F4E000100000004 /* LinxDirectDatabaseReaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinxDirectDatabaseReaderTests.swift; sourceTree = "<group>"; };
 		F5D9C01727DABBE0002E48F6 /* tr */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = tr; path = tr.lproj/Intents.strings; sourceTree = "<group>"; };
 		F5D9C01C27DABBE1002E48F6 /* tr */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = tr; path = tr.lproj/Main.strings; sourceTree = "<group>"; };
 		F5D9C01E27DABBE2002E48F6 /* tr */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = tr; path = tr.lproj/Localizable.strings; sourceTree = "<group>"; };
@@ -1582,6 +1590,8 @@
 			children = (
 				1DA7A84024476E98008257F0 /* Alerts */,
 				C16575722538AFF6004AE16E /* CGMStalenessMonitorTests.swift */,
+				F00D00012F4E000100000004 /* LinxHealthSourceTrustTests.swift */,
+				F00D00022F4E000100000004 /* LinxDirectDatabaseReaderTests.swift */,
 				A91E4C2224F86F1000BE9213 /* CriticalEventLogExportManagerTests.swift */,
 				C16B983F26B4898800256B05 /* DoseEnactorTests.swift */,
 				E9C58A7124DB489100487A17 /* LoopDataManagerTests.swift */,
@@ -2031,6 +2041,8 @@
 				439897361CD2F80600223065 /* AnalyticsServicesManager.swift */,
 				B4F3D25024AF890C0095CE44 /* BluetoothStateManager.swift */,
 				439BED291E76093C00B0AED5 /* CGMManager.swift */,
+				F00D00012F4E000100000002 /* LinxHealthCGMManager.swift */,
+				F00D00022F4E000100000002 /* LinxDirectDatabaseReader.swift */,
 				C16575702538A36B004AE16E /* CGMStalenessMonitor.swift */,
 				A977A2F324ACFECF0059C207 /* CriticalEventLogExportManager.swift */,
 				C148CEE624FD91BD00711B3B /* DeliveryUncertaintyAlertManager.swift */,
@@ -3497,6 +3509,8 @@
 				A9A056B524B94123007CF06D /* CriticalEventLogExportViewModel.swift in Sources */,
 				434FF1EE1CF27EEF000DB779 /* UITableViewCell.swift in Sources */,
 				439BED2A1E76093C00B0AED5 /* CGMManager.swift in Sources */,
+				F00D00012F4E000100000001 /* LinxHealthCGMManager.swift in Sources */,
+				F00D00022F4E000100000001 /* LinxDirectDatabaseReader.swift in Sources */,
 				C16B983E26B4893300256B05 /* DoseEnactor.swift in Sources */,
 				3ED319962EB65A5C00820BCF /* LiveActivityManagementViewModel.swift in Sources */,
 				E98A55EF24EDD6E60008715D /* DosingDecisionStoreProtocol.swift in Sources */,
@@ -3763,6 +3777,8 @@
 				A963B27A252CEBAE0062AA12 /* SetBolusUserInfoTests.swift in Sources */,
 				A9DFAFB524F048A000950D1E /* WatchHistoricalCarbsTests.swift in Sources */,
 				C16575732538AFF6004AE16E /* CGMStalenessMonitorTests.swift in Sources */,
+				F00D00012F4E000100000003 /* LinxHealthSourceTrustTests.swift in Sources */,
+				F00D00022F4E000100000003 /* LinxDirectDatabaseReaderTests.swift in Sources */,
 				1DA7A84424477698008257F0 /* InAppModalAlertSchedulerTests.swift in Sources */,
 				1D70C40126EC0F9D00C62570 /* SupportManagerTests.swift in Sources */,
 				E93E86A824DDCC4400FF40C8 /* MockDoseStore.swift in Sources */,

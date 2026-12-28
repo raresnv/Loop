@@ -33,6 +33,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         // The window is owned by the scene, so app manager initialization and launch are
         // deferred to `SceneDelegate.scene(_:willConnectTo:options:)`.
         self.launchOptions = launchOptions
+        loopAppManager.registerLinxRefresh()
         return true
     }
 

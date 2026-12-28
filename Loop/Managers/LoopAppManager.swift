@@ -6,6 +6,7 @@
 //  Copyright © 2021 LoopKit Authors. All rights reserved.
 //
 
+import BackgroundTasks
 import UIKit
 import Intents
 import Combine
@@ -432,6 +433,24 @@ class LoopAppManager: NSObject {
     }
 
     // MARK: - Background Tasks
+
+    // Register before didFinishLaunching returns, including launches without a scene.
+    func registerLinxRefresh() {
+        let registered = BGTaskScheduler.shared.register(
+            forTaskWithIdentifier: DeviceDataManager.linxRefreshIdentifier, using: .main
+        ) { [weak self] task in
+            guard let manager = self?.deviceDataManager else {
+                // A background-only launch may precede protected data or scene setup.
+                DeviceDataManager.scheduleLinxRefresh()
+                task.setTaskCompleted(success: false)
+                return
+            }
+            manager.handleLinxRefresh(task)
+        }
+        if !registered {
+            log.error("Failed to register LinX refresh")
+        }
+    }
 
     private func registerBackgroundTasks() {
         if DeviceDataManager.registerCriticalEventLogHistoricalExportBackgroundTask({ self.deviceDataManager?.handleCriticalEventLogHistoricalExportBackgroundTask($0) }) {

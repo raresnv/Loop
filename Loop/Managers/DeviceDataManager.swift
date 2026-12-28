@@ -47,6 +47,7 @@ final class DeviceDataManager {
 
     @Published var pumpIsAllowingAutomation: Bool
 
+    private let linxGlucoseImport: LinxGlucoseImport
     private var lastCGMLoopTrigger: Date = .distantPast
 
     private let automaticDosingStatus: AutomaticDosingStatus
@@ -97,6 +98,10 @@ final class DeviceDataManager {
     var cgmManager: CGMManager? {
         didSet {
             dispatchPrecondition(condition: .onQueue(.main))
+            if let previous = oldValue as? LinxHealthCGMManager, previous !== cgmManager {
+                previous.cgmManagerDelegate = nil
+                BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.linxRefreshIdentifier)
+            }
             setupCGM()
 
             if cgmManager?.pluginIdentifier != oldValue?.pluginIdentifier {
@@ -341,6 +346,9 @@ final class DeviceDataManager {
             provenanceIdentifier: HKSource.default().bundleIdentifier
         )
         
+        linxGlucoseImport = LinxGlucoseImport(store: glucoseStore)
+        glucoseHealthStore.delegate = linxGlucoseImport
+
         cgmStalenessMonitor = CGMStalenessMonitor()
         cgmStalenessMonitor.delegate = glucoseStore
 
@@ -593,6 +601,13 @@ final class DeviceDataManager {
                         muted: self.alertManager.alertMuter.shouldMuteAlert())
                 }
             }
+            if manager is LinxHealthCGMManager, LinxHealthCGMManager.alreadyImportedFromHealth(values) {
+                DispatchQueue.main.async {
+                    self.cgmStalenessMonitor.cgmGlucoseSamplesAvailable(values)
+                }
+                completion()
+                break
+            }
             loopManager.addGlucoseSamples(values) { result in
                 if case .success(let samples) = result {
                     self.analyticsServicesManager.didStoreGlucose(samples)
@@ -735,6 +750,7 @@ private extension DeviceDataManager {
 
         cgmManager?.cgmManagerDelegate = self
         cgmManager?.delegateQueue = queue
+        linxGlucoseImport.select(cgmManager as? LinxHealthCGMManager)
         reportPluginInitializationComplete()
 
         glucoseStore.managedDataInterval = cgmManager?.managedDataInterval
@@ -755,6 +771,12 @@ private extension DeviceDataManager {
 
         if let cgmManagerUI = cgmManager as? CGMManagerUI {
             addDisplayGlucoseUnitObserver(cgmManagerUI)
+        }
+        if let linx = cgmManager as? LinxHealthCGMManager {
+            linx.glucoseImport = linxGlucoseImport
+            linx.startObservingIfNeeded()
+            updateLinxRefreshSchedule()
+            refreshLinxData()
         }
     }
 
@@ -946,6 +968,7 @@ extension DeviceDataManager {
 
     func didBecomeActive() {
         updatePumpManagerBLEHeartbeatPreference()
+        refreshLinxData()
     }
 
     func updatePumpManagerBLEHeartbeatPreference() {
@@ -1022,6 +1045,7 @@ extension DeviceDataManager: CGMManagerDelegate {
         log.default("CGM manager with identifier '%{public}@' wants deletion", manager.pluginIdentifier)
 
         DispatchQueue.main.async {
+            guard self.cgmManager === manager else { return }
             if let cgmManagerUI = self.cgmManager as? CGMManagerUI {
                 self.removeDisplayGlucoseUnitObserver(cgmManagerUI)
             }
@@ -1033,6 +1057,7 @@ extension DeviceDataManager: CGMManagerDelegate {
 
     func cgmManager(_ manager: CGMManager, hasNew readingResult: CGMReadingResult) {
         dispatchPrecondition(condition: .onQueue(queue))
+        guard manager === cgmManager else { return }
         log.default("CGMManager:%{public}@ did update with %{public}@", String(describing: type(of: manager)), String(describing: readingResult))
         processCGMReadingResult(manager, readingResult: readingResult) {
             let now = Date()
@@ -1061,6 +1086,15 @@ extension DeviceDataManager: CGMManagerDelegate {
 
     func cgmManagerDidUpdateState(_ manager: CGMManager) {
         dispatchPrecondition(condition: .onQueue(queue))
+        guard manager === cgmManager else { return }
+        if manager is LinxHealthCGMManager {
+            DispatchQueue.main.async {
+                guard self.cgmManager === manager else { return }
+                self.rawCGMManager = manager.rawValue
+                self.updateLinxRefreshSchedule()
+            }
+            return
+        }
         rawCGMManager = manager.rawValue
     }
 
@@ -1071,6 +1105,7 @@ extension DeviceDataManager: CGMManagerDelegate {
     
     func cgmManager(_ manager: CGMManager, didUpdate status: CGMManagerStatus) {
         DispatchQueue.main.async {
+            guard manager === self.cgmManager else { return }
             if self.cgmHasValidSensorSession != status.hasValidSensorSession {
                 self.cgmHasValidSensorSession = status.hasValidSensorSession
             }
@@ -1136,6 +1171,10 @@ extension DeviceDataManager: PumpManagerDelegate {
 
         cgmManager.fetchNewDataIfNeeded { (result) in
             self.queue.async {
+                guard self.cgmManager === cgmManager else {
+                    completion?()
+                    return
+                }
                 self.processCGMReadingResult(cgmManager, readingResult: result) {
                     if self.loopManager.lastLoopCompleted == nil || self.loopManager.lastLoopCompleted!.timeIntervalSinceNow < -.minutes(4.2) {
                         self.log.default("Triggering Loop from refreshCGM()")
@@ -1490,6 +1529,70 @@ extension DeviceDataManager: ServicesManagerDosingDelegate {
         try await enactBolus(units: amountInUnits, activationType: .manualNoRecommendation)
     }
     
+}
+
+// MARK: - LinX Direct background refresh
+
+extension DeviceDataManager {
+    static let linxRefreshIdentifier = "com.loopkit.background-task.linx-direct.app-refresh"
+
+    static func scheduleLinxRefresh() {
+        let request = BGAppRefreshTaskRequest(identifier: linxRefreshIdentifier)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: .minutes(5))
+        do {
+            try BGTaskScheduler.shared.submit(request)
+        } catch {
+            DiagnosticLog(category: "DeviceDataManager").error("LinX refresh scheduling failed: %{public}@", error.localizedDescription)
+        }
+    }
+
+    private func updateLinxRefreshSchedule() {
+        guard let linx = cgmManager as? LinxHealthCGMManager, linx.directDatabaseBackgroundRefreshEnabled else {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.linxRefreshIdentifier)
+            return
+        }
+        Self.scheduleLinxRefresh()
+    }
+
+    func handleLinxRefresh(_ task: BGTask) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        updateLinxRefreshSchedule()
+        // Serialize expiration and completion so the scheduler is notified once.
+        var finished = false
+        let finish: (Bool) -> Void = { success in
+            DispatchQueue.main.async {
+                guard !finished else { return }
+                finished = true
+                task.expirationHandler = nil
+                task.setTaskCompleted(success: success)
+            }
+        }
+        task.expirationHandler = { finish(false) }
+        refreshLinxData(completion: finish)
+    }
+
+    private func refreshLinxData(completion: @escaping (Bool) -> Void = { _ in }) {
+        guard let linx = cgmManager as? LinxHealthCGMManager, linx.directDatabaseBackgroundRefreshEnabled else {
+            completion(true)
+            return
+        }
+        linx.fetchNewDataIfNeeded { [weak self] result in
+            guard let self, self.cgmManager === linx else {
+                completion(false)
+                return
+            }
+            // Use the normal store, urgent-low checks and upload delegate. Pump
+            // heartbeats continue to drive refreshCGM and its loop timing.
+            self.processCGMReadingResult(linx, readingResult: result) {
+                if case .error = result {
+                    completion(false)
+                } else {
+                    completion(true)
+                }
+            }
+        }
+    }
+
 }
 
 // MARK: - Critical Event Log Export

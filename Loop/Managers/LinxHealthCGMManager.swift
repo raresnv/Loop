@@ -16,10 +16,19 @@ import UIKit
 /// Preserve Loop's own writes, deletions and the standard observer's anchor.
 final class LinxGlucoseImport: HealthKitSampleStoreDelegate {
     private weak var store: GlucoseStore?
+    // Main-queue only. A change from another app can prompt a folder read, never a fallback.
+    var directWake: (() -> Void)?
     private let activeManager = Locked<ObjectIdentifier?>(nil)
 
     init(store: GlucoseStore) {
         self.store = store
+    }
+
+    // latestGlucose is nil until GlucoseStore has loaded the local cache.
+    // Wait on its queue without blocking the main or CGM delegate queues.
+    func whenReady(_ completion: @escaping (Bool) -> Void) {
+        guard let store else { completion(false); return }
+        store.onReady { error in completion(error == nil) }
     }
 
     func select(_ manager: LinxHealthCGMManager?) {
@@ -34,6 +43,9 @@ final class LinxGlucoseImport: HealthKitSampleStoreDelegate {
                         anchor: HKQueryAnchor, completion: @escaping (Bool) -> Void) {
         guard let store else { completion(false); return }
         let samples = activeManager.value == nil ? added : added.filter { $0.sourceRevision.source == HKSource.default() }
+        if samples.count < added.count {
+            DispatchQueue.main.async { [weak self] in self?.directWake?() }
+        }
         store.processResults(from: query, added: samples, deleted: deleted, anchor: anchor, completion: completion)
     }
 
@@ -77,6 +89,50 @@ final class LinxHealthCGMManager: CGMManagerUI {
     private let delegate = WeakSynchronizedDelegate<CGMManagerDelegate>()
     private let processQueue = DispatchQueue(label: "com.loopkit.Loop.LinxHealthCGMManager")
     private var observerQuery: HKObserverQuery?
+    private var fileSignals: LinxFileSignals?
+    private var directSignalQuery: HKObserverQuery?
+
+    private func stopDirectSignalQuery() {
+        if let directSignalQuery { healthStore.stop(directSignalQuery) }
+        directSignalQuery = nil
+    }
+
+    // Loop already registers for glucose background delivery. Use the event
+    // itself, before the anchored Health read which can fail while locked.
+    // No Health sample is imported through this observer.
+    private func observeDirectSignalIfNeeded() {
+        guard directSignalQuery == nil, HKHealthStore.isHealthDataAvailable(),
+              directDatabaseFolderBookmark != nil, directDatabaseSelectedStream != nil else { return }
+        let query = HKObserverQuery(sampleType: HealthKitSampleStore.glucoseType, predicate: nil) {
+            [weak self] query, complete, error in
+            guard let self, error == nil else { complete(); return }
+            self.processQueue.async {
+                guard self.directSignalQuery === query, self.fileSignals != nil else { complete(); return }
+                DispatchQueue.main.async { [weak self] in
+                    self?.glucoseImport?.directWake?()
+                    complete()
+                }
+            }
+        }
+        directSignalQuery = query
+        healthStore.execute(query)
+    }
+
+    func observeDirectFiles(_ wake: (() -> Void)?) {
+        processQueue.async {
+            guard let wake else {
+                self.fileSignals = nil
+                self.stopDirectSignalQuery()
+                return
+            }
+            self.observeDirectSignalIfNeeded()
+            if self.fileSignals == nil {
+                self.fileSignals = LinxFileSignals(queue: self.processQueue) {
+                    DispatchQueue.main.async { wake() }
+                }
+            }
+        }
+    }
     private var isFetching = false
     private var sourceRevision = UUID()
     private var onboarded: Bool
@@ -253,6 +309,7 @@ final class LinxHealthCGMManager: CGMManagerUI {
     }
 
     deinit {
+        stopDirectSignalQuery()
         if let observerQuery {
             healthStore.stop(observerQuery)
         }
@@ -282,15 +339,37 @@ final class LinxHealthCGMManager: CGMManagerUI {
     }
 
     func fetchNewDataIfNeeded(_ completion: @escaping (CGMReadingResult) -> Void) {
-        delegate.notify { delegate in
-            let lastStored = delegate?.startDateToFilterNewData(for: self)
-            self.processQueue.async {
-                self.fetchSamples(after: lastStored, completion: completion)
+        fetchDirectIfNeeded(didRead: nil, completion: completion)
+    }
+
+    func fetchDirectIfNeeded(didRead: (() -> Void)?, completion: @escaping (CGMReadingResult) -> Void) {
+        let fetch = { [weak self] in
+            guard let self else { completion(.noData); return }
+            self.delegate.notify { delegate in
+                guard let delegate else { completion(.noData); return }
+                let lastStored = delegate.startDateToFilterNewData(for: self)
+                self.processQueue.async {
+                    self.fetchSamples(after: lastStored, didRead: didRead, completion: completion)
+                }
+            }
+        }
+        processQueue.async {
+            guard self.directDatabaseFolderBookmark != nil else { fetch(); return }
+            let revision = self.sourceRevision
+            guard let bridge = self.glucoseImport else { self.delegateQueue.async { completion(.noData) }; return }
+            bridge.whenReady { ready in
+                self.processQueue.async {
+                    guard ready, self.onboarded, self.sourceRevision == revision, self.glucoseImport === bridge else {
+                        self.delegateQueue.async { completion(.noData) }
+                        return
+                    }
+                    fetch()
+                }
             }
         }
     }
 
-    private func fetchSamples(after lastStored: Date?, completion: @escaping (CGMReadingResult) -> Void) {
+    private func fetchSamples(after lastStored: Date?, didRead: (() -> Void)?, completion: @escaping (CGMReadingResult) -> Void) {
         guard onboarded, !isFetching else {
             delegateQueue.async { completion(.noData) }
             return
@@ -307,8 +386,13 @@ final class LinxHealthCGMManager: CGMManagerUI {
                 let reading: CGMReadingResult
                 switch result {
                 case .success(let samples):
-                    let cutoff = max(lastStored ?? .distantPast, self.latestDate ?? .distantPast)
-                    let newSamples = samples.filter { $0.date > cutoff }
+                    let newSamples: [NewGlucoseSample]
+                    if self.directDatabaseFolderBookmark != nil {
+                        newSamples = LinxDirectDatabaseReader.pending(samples, stored: lastStored, seen: self.latestDate, date: { $0.date })
+                    } else {
+                        let cutoff = max(lastStored ?? .distantPast, self.latestDate ?? .distantPast)
+                        newSamples = samples.filter { $0.date > cutoff }
+                    }
                     if let latest = newSamples.last {
                         self.latestQuantity = latest.quantity
                         self.latestDate = latest.date
@@ -329,7 +413,7 @@ final class LinxHealthCGMManager: CGMManagerUI {
 
         // A partially configured or inaccessible folder must not switch to Health.
         if directDatabaseFolderBookmark != nil {
-            fetchDirectDatabaseSamples(completion: finish)
+            fetchDirectDatabaseSamples(didRead: didRead, completion: finish)
             return
         }
         guard HKHealthStore.isHealthDataAvailable() else {
@@ -355,6 +439,7 @@ final class LinxHealthCGMManager: CGMManagerUI {
     func delete(completion: @escaping () -> Void) {
         processQueue.async {
             self.onboarded = false
+            self.stopDirectSignalQuery()
             self.queryAnchor = nil
             if let query = self.observerQuery {
                 self.healthStore.stop(query)
@@ -483,6 +568,8 @@ final class LinxHealthCGMManager: CGMManagerUI {
     }
 
     private func resetSource() {
+        stopDirectSignalQuery()
+        fileSignals?.stop()
         sourceRevision = UUID()
         queryAnchor = nil
         latestDate = nil
@@ -1092,7 +1179,7 @@ final class LinxHealthCGMManager: CGMManagerUI {
         healthStore.execute(query)
     }
 
-    private func fetchDirectDatabaseSamples(completion: @escaping (Result<[NewGlucoseSample], Error>) -> Void) {
+    private func fetchDirectDatabaseSamples(didRead: (() -> Void)?, completion: @escaping (Result<[NewGlucoseSample], Error>) -> Void) {
         guard let bookmark = directDatabaseFolderBookmark, let selectedStream = directDatabaseSelectedStream else {
             completion(.failure(LinxHealthCGMError.directDatabaseStreamSelectionRequired))
             return
@@ -1122,6 +1209,7 @@ final class LinxHealthCGMManager: CGMManagerUI {
             }
 
             let reader = LinxDirectDatabaseReader()
+            fileSignals?.observe(folder: folderURL, relativePath: selectedStream.databasePath)
             let rows = try reader.rows(inFolder: folderURL, selectedStream: selectedStream)
             guard !rows.isEmpty else {
                 completion(.success([]))
@@ -1137,6 +1225,9 @@ final class LinxHealthCGMManager: CGMManagerUI {
 
             switch acceptedReadings.decision {
             case .accepted, .noData:
+                // An isolated burst can leave no usable samples. A verified
+                // stream was still checked. Retry normally at the next tick.
+                if acceptedReadings.decision == .accepted || acceptedReadings.excludedTimestampCount > 0 { didRead?() }
                 guard let latest = acceptedReadings.readings.last,
                       Date().timeIntervalSince(latest.date) <= Self.currentInterval else {
                     completion(.success([]))
@@ -1334,6 +1425,87 @@ final class LinxHealthCGMManager: CGMManagerUI {
         udiDeviceIdentifier: nil
     )
 #endif
+}
+
+// MARK: - SQLite file signals
+// Only watch the selected database and its WAL. O_EVTONLY does not read rows
+// or hold a database transaction. Dispatch can defer delivery during suspension.
+final class LinxFileSignals {
+    private let queue: DispatchQueue
+    private let changed: () -> Void
+    private var sources: [String: DispatchSourceFileSystemObject] = [:]
+    private var directory: DispatchSourceFileSystemObject?
+    private var scopedFolder: URL?
+    private var database: URL?
+
+    init(queue: DispatchQueue, changed: @escaping () -> Void) {
+        self.queue = queue
+        self.changed = changed
+    }
+
+    func observe(folder: URL, relativePath: String) {
+        let root = folder.standardizedFileURL.resolvingSymlinksInPath()
+        let url = root.appendingPathComponent(relativePath).standardizedFileURL.resolvingSymlinksInPath()
+        guard url.path.hasPrefix(root.path + "/"), ["db","sqlite"].contains(url.pathExtension.lowercased()) else { return }
+        if database != url {
+            stop()
+            #if os(iOS)
+            guard folder.startAccessingSecurityScopedResource() else { return }
+            scopedFolder = folder
+            #endif
+            database = url
+        }
+        if directory == nil {
+            directory = watch(url.deletingLastPathComponent().path) { [weak self] events in
+                guard let self else { return }
+                if !events.intersection([.rename, .delete, .revoke]).isEmpty { self.stop(); return }
+                if self.attachFiles() { self.changed() }
+            }
+        }
+        _ = attachFiles()
+    }
+
+    private func attachFiles() -> Bool {
+        guard let database else { return false }
+        var found = false
+        for path in [database.path, database.path + "-wal"] where sources[path] == nil {
+            let source = watch(path) { [weak self] events in
+                guard let self else { return }
+                if !events.intersection([.delete, .rename, .revoke]).isEmpty {
+                    self.sources.removeValue(forKey: path)?.cancel()
+                    _ = self.attachFiles()
+                }
+                self.changed()
+            }
+            if let source { sources[path] = source; found = true }
+        }
+        return found
+    }
+
+    private func watch(_ path: String, onChange: @escaping (DispatchSource.FileSystemEvent) -> Void) -> DispatchSourceFileSystemObject? {
+        let fd = open(path, O_EVTONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd,
+            eventMask: [.write, .extend, .delete, .rename, .revoke], queue: queue)
+        source.setEventHandler { [weak source] in
+            guard let source, !source.isCancelled else { return }
+            onChange(source.data)
+        }
+        source.setCancelHandler { close(fd) }
+        source.resume()
+        return source
+    }
+
+    func stop() {
+        directory?.cancel()
+        directory = nil
+        sources.values.forEach { $0.cancel() }
+        sources.removeAll()
+        database = nil
+        scopedFolder?.stopAccessingSecurityScopedResource()
+        scopedFolder = nil
+    }
+    deinit { stop() }
 }
 
 enum LinxDirectDatabaseFolderBookmark {
@@ -1663,13 +1835,15 @@ private struct LinxDirectDatabaseDiagnosticSnapshot {
     }
 
     private static func formatSummary(_ summary: LinxDirectStreamSummary) -> String {
+        let skipped = summary.excludedTimestampCount > 0
+            ? " · ore excluse: \(summary.excludedTimestampCount)" : ""
         guard let latestReading = summary.latestReading else {
-            return "latest: \(formatLinxDirectReadDecision(summary.decision))"
+            return "latest: \(formatLinxDirectReadDecision(summary.decision))\(skipped)"
         }
 
         let readingLabel = summary.readingCount == 1 ? "reading" : "readings"
         let date = DateFormatter.localizedString(from: latestReading.date, dateStyle: .short, timeStyle: .medium)
-        return "latest: \(latestReading.mgdl) mg/dL at \(date) (\(summary.readingCount) \(readingLabel))"
+        return "latest: \(latestReading.mgdl) mg/dL at \(date) (\(summary.readingCount) \(readingLabel))\(skipped)"
     }
 
     private static func isCGMTable(_ tableName: String) -> Bool {

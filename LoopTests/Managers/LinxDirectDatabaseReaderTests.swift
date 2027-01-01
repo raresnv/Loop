@@ -10,6 +10,112 @@ import SQLite3
 @testable import Loop
 
 final class LinxDirectDatabaseReaderTests: XCTestCase {
+    func testNoHistoryDoesNotReplayTwelveHours() {
+        let start = Date(timeIntervalSince1970: 1_779_612_000)
+        let history = (0..<720).map { start.addingTimeInterval(Double($0) * 60) }
+        func pending(_ stored: Date?, _ seen: Date?) -> [Date] {
+            LinxDirectDatabaseReader.pending(history, stored: stored, seen: seen, date: { $0 })
+        }
+        XCTAssertEqual(pending(nil, nil), [history[719]])
+        XCTAssertTrue(pending(history[719], nil).isEmpty)
+        XCTAssertTrue(pending(history[719].addingTimeInterval(-2), nil).isEmpty)
+        XCTAssertEqual(pending(history[715], history[717]), [history[718], history[719]])
+        XCTAssertEqual(pending(history[717], nil), [history[718], history[719]])
+        XCTAssertTrue(pending(nil, history[719]).isEmpty)
+    }
+
+    func testSQLiteReconnectUsesSensorTimeWithSavedCreateTimeStream() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        var db: OpaquePointer?
+        defer { sqlite3_close(db); try? FileManager.default.removeItem(at: folder) }
+        XCTAssertEqual(sqlite3_open(folder.appendingPathComponent("source.db").path, &db), SQLITE_OK)
+        func write(_ sql: String) {
+            XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+        }
+        let base = 1_779_612_000
+        write("CREATE TABLE cgm (time INTEGER, createTime REAL, updateTime INTEGER, sgv INTEGER, sensorId TEXT)")
+        let stream = LinxDirectStreamFingerprint(databasePath: "source.db", tableName: "cgm",
+            valueColumn: "sgv", timestampColumn: "createTime", identityColumn: nil, identityValue: nil,
+            sensorIdentifierColumn: "sensorId", sensorIdentifierValue: "A")
+        let reader = LinxDirectDatabaseReader()
+        func readings() throws -> [LinxDirectReading] {
+            let rows = try reader.rows(inFolder: folder, selectedStream: stream)
+            return reader.acceptedReadings(from: reader.inspect(rows: rows), selectedStream: stream,
+                now: Date(timeIntervalSince1970: Double(base+1450))).readings
+        }
+        for i in 0..<24 {
+            let created = Double(base + 1382) + Double(i) / 1000
+            write("INSERT INTO cgm VALUES (\((base + 60*i)*1000), \(created), \(base+1390), \(140-i), 'A')")
+        }
+        let result = try readings()
+        XCTAssertEqual(result.map { Int($0.date.timeIntervalSince1970) }, (0..<24).map { base + 60*$0 })
+        XCTAssertEqual(result.map(\.mgdl), Array((117...140).reversed()))
+        XCTAssertEqual(Set(result.map(\.syncIdentifier)).count, 24)
+        write("UPDATE cgm SET createTime=createTime+7, updateTime=updateTime+18")
+        XCTAssertEqual(try readings(), result)
+        write("INSERT INTO cgm VALUES (NULL, \(base+1410), \(base+1411), 115, 'A'), (0,\(base+1420), \(base+1421), 116, 'A'), (\(base+1500),\(base+1430), \(base+1431),112,'A'), (\(base+1440),\(base+1440),\(base+1442),112,'B')")
+        XCTAssertEqual(try readings(), result)
+        write("INSERT INTO cgm VALUES (\(base+1440),\(base+1442),\(base+1442),117,'A')")
+        XCTAssertEqual(try readings().count, 25)
+        XCTAssertEqual(try readings().last?.date, Date(timeIntervalSince1970: Double(base+1440)))
+    }
+
+    func testTimeConflictsRemainExcludedWithDistinctWriteTimes() {
+        let reader = LinxDirectDatabaseReader()
+        let rows = [0,1,60].enumerated().map { index, offset in
+            LinxDirectDatabaseRow(databasePath: "t.db", tableName: "cgm", values: [
+                "time": 1_779_612_000 + offset, "createTime": 1_779_612_000 + index*60, "sgv": 113-index
+            ])
+        }
+        let source = reader.inspect(rows: rows)
+        let result = reader.acceptedReadings(from: source, selectedStream: source.streams.first,
+                                              now: Date(timeIntervalSince1970: 1_779_612_200))
+        XCTAssertEqual(result.readings.map(\.mgdl), [111])
+        XCTAssertEqual(result.excludedTimestampCount, 2)
+    }
+
+    private func importRows(_ input: [(Double, Int)]) -> LinxDirectAcceptedReadings {
+        let reader = LinxDirectDatabaseReader()
+        let rows = input.map { offset, value in
+            LinxDirectDatabaseRow(databasePath: "test.db", tableName: "cgm", values: [
+                "timestamp": 1_779_612_000.0 + offset, "sgv": value, "sensorId": "A"
+            ])
+        }
+        let inspection = reader.inspect(rows: rows)
+        return reader.acceptedReadings(from: inspection, selectedStream: inspection.streams.first,
+                                       now: Date(timeIntervalSince1970: 1_779_612_300))
+    }
+
+    func testBurstAfterGapCannotBecomeMomentumInput() {
+        // Synthetic decreasing values, 24 distinct times in 488 milliseconds.
+        var burst = (0..<23).map { (0.001 + Double($0) * 0.00006, 142 - $0) }
+        burst.append((0.489, 119))
+        XCTAssertTrue(importRows(burst).readings.isEmpty)
+        let resumed = importRows([(61, 110)] + burst.reversed() + [(-1800, 130), (121, 110)])
+        XCTAssertEqual(resumed.decision, .accepted)
+        XCTAssertEqual(resumed.readings.map(\.mgdl), [130, 110, 110])
+        XCTAssertEqual(resumed.readings.map(\.date), importRows([(-1800, 130), (61, 110), (121, 110)]).readings.map(\.date))
+    }
+
+    func testConflictingTimestampCannotPoisonLaterIndependentRows() {
+        let result = importRows([(60, 111), (0, 130), (0, 115), (120, 111)])
+        XCTAssertEqual(result.readings.map(\.mgdl), [111, 111])
+    }
+
+    func testExcludeConnectedClusterAcrossSecondBoundary() {
+        let result = importRows([(0.999, 112), (1.001, 112), (9.5, 116), (18, 123), (60, 114)])
+        XCTAssertEqual(result.readings.map(\.mgdl), [114])
+    }
+
+    func testIsolatedMinuteSamplesKeepOriginalIdentifiersAndTimes() {
+        let normal = importRows([(0, 112), (58, 112), (120, 113)])
+        let mixed = importRows([(0, 112), (0, 112), (58, 112), (120, 113), (180, 118), (180.002, 112)])
+        XCTAssertEqual(mixed.readings, normal.readings)
+        XCTAssertEqual(mixed.excludedTimestampCount, 2)
+        XCTAssertEqual(normal.readings.count, 3)
+    }
+
     func testAnonymousStreamDoesNotMixSensorsOrWearers() throws {
         let reader = LinxDirectDatabaseReader()
         let rows = [
@@ -487,6 +593,40 @@ final class LinxDirectDatabaseReaderTests: XCTestCase {
         XCTAssertTrue(rows.contains { $0.tableName == "glucose" && $0.values["_linxRowID"] != nil })
         XCTAssertTrue(rows.contains { $0.databasePath == "GtkDB/data.db" })
         XCTAssertFalse(rows.contains { $0.databasePath.hasSuffix("-wal") })
+    }
+
+    func testMinuteCommitsWhileLinXWriterRemainsOpen() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var writer: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(folder.appendingPathComponent("data.db").path, &writer), SQLITE_OK)
+        defer { sqlite3_close(writer) }
+        func write(_ sql: String) {
+            XCTAssertEqual(sqlite3_exec(writer, sql, nil, nil, nil), SQLITE_OK)
+        }
+        write("PRAGMA journal_mode=WAL; CREATE TABLE cgm (timestamp INTEGER, sgv INTEGER)")
+        let reader = LinxDirectDatabaseReader()
+        let stream = LinxDirectStreamFingerprint(databasePath: "data.db", tableName: "cgm",
+            valueColumn: "sgv", timestampColumn: "timestamp", identityColumn: nil, identityValue: nil,
+            sensorIdentifierColumn: nil, sensorIdentifierValue: nil)
+        let base = 1_779_612_000
+        func read(at time: Int) throws -> [LinxDirectReading] {
+            let rows = try reader.rows(inFolder: folder, selectedStream: stream)
+            return reader.acceptedReadings(from: reader.inspect(rows: rows), selectedStream: stream,
+                now: Date(timeIntervalSince1970: Double(time))).readings
+        }
+        var expected: [Date] = []
+        for minute in 0..<10 {
+            let time = base + minute * 60
+            write("BEGIN; INSERT INTO cgm VALUES (\(time * 1000), 112)")
+            XCTAssertEqual(try read(at: time).map(\.date), expected)
+            write("COMMIT")
+            expected.append(Date(timeIntervalSince1970: Double(time)))
+            let committed = try read(at: time + 4)
+            XCTAssertEqual(committed.map(\.date), expected)
+            XCTAssertEqual(Set(committed.map(\.syncIdentifier)).count, expected.count)
+        }
     }
 
     func testReadsOnlySelectedStreamDatabaseAndTable() throws {

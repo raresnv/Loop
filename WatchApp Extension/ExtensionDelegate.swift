@@ -78,6 +78,8 @@ final class ExtensionDelegate: NSObject, WKExtensionDelegate {
     func applicationDidBecomeActive() {
         if WCSession.default.activationState != .activated {
             WCSession.default.activate()
+        } else {
+            refreshWhenReachable(WCSession.default)
         }
 
         NotificationCenter.default.post(name: type(of: self).didBecomeActiveNotification, object: self)
@@ -202,7 +204,23 @@ final class ExtensionDelegate: NSObject, WKExtensionDelegate {
 extension ExtensionDelegate: WCSessionDelegate {
     func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
         if activationState == .activated {
-            updateContext(session.receivedApplicationContext)
+            let cached = session.receivedApplicationContext
+            if !cached.isEmpty { updateContext(cached) }
+            refreshWhenReachable(session)
+        }
+    }
+
+    func sessionReachabilityDidChange(_ session: WCSession) {
+        refreshWhenReachable(session)
+    }
+
+    private func refreshWhenReachable(_ session: WCSession) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, WKExtension.shared().applicationState == .active,
+                  session.activationState == .activated, session.isReachable else { return }
+            self.loopManager.requestContextUpdate {
+                self.loopManager.requestGlucoseBackfillIfNecessary()
+            }
         }
     }
 

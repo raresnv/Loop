@@ -190,9 +190,7 @@ class LiveActivityManager : LiveActivityManagerProxy {
                 isCloseLoop: statusContext?.isClosedLoop ?? false,
                 lastCompleted: statusContext?.lastLoopCompleted,
                 bottomRow: bottomRow,
-                // In order to prevent maxSize errors, only allow the last 100 samples to be sent
-                // Will most likely not be an issue, might be an issue for debugging/CGM simulator with 5sec interval
-                glucoseSamples: glucoseSamples.suffix(100).map { item in
+                glucoseSamples: glucoseSamples.map { item in
                     return GlucoseSampleAttributes(x: item.startDate, y: item.quantity.doubleValue(for: unit))
                 },
                 predicatedGlucose: predicatedGlucose,
@@ -201,10 +199,16 @@ class LiveActivityManager : LiveActivityManagerProxy {
                 yAxisMarks: chartYAxis
             )
             
-            await self.activity?.update(ActivityContent(
-                state: state,
-                staleDate: Date.now.addingTimeInterval(.hours(1))
-            ))
+            guard let activity = self.activity else { return }
+            do {
+                let display = try activity.attributes.fittingContent(state)
+                await activity.update(ActivityContent(
+                    state: display,
+                    staleDate: Date.now.addingTimeInterval(.hours(1))
+                ))
+            } catch {
+                NSLog("Loop Live Activity could not encode a size-limited update")
+            }
         }
     }
     

@@ -7,11 +7,14 @@
 //
 
 import BackgroundTasks
+import CoreBluetooth
+import ActivityKit
 import HealthKit
 import LoopKit
 import LoopKitUI
 import LoopCore
 import LoopTestingKit
+import class MockKit.MockPumpManager
 import UserNotifications
 import Combine
 
@@ -49,6 +52,10 @@ final class DeviceDataManager {
 
     private let linxGlucoseImport: LinxGlucoseImport
     private var lastCGMLoopTrigger: Date = .distantPast
+    // Serialized on main with CGM and pump selection.
+    private var linxMockTrigger: Date = .distantPast
+    private var linxMinuteWake: LinxMinuteWake?
+    private var linxForegroundTimer: Timer?
 
     private let automaticDosingStatus: AutomaticDosingStatus
 
@@ -99,6 +106,7 @@ final class DeviceDataManager {
         didSet {
             dispatchPrecondition(condition: .onQueue(.main))
             if let previous = oldValue as? LinxHealthCGMManager, previous !== cgmManager {
+                previous.observeDirectFiles(nil)
                 previous.cgmManagerDelegate = nil
                 BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.linxRefreshIdentifier)
             }
@@ -393,6 +401,9 @@ final class DeviceDataManager {
         //TODO The instantiation of these non-device related managers should be moved to LoopAppManager, and then LoopAppManager can wire up the connections between them.
         statusExtensionManager = ExtensionDataManager(deviceDataManager: self, automaticDosingStatus: automaticDosingStatus)
 
+        // Create the CGM central before LoopDataManager starts its Live Activity.
+        // Radio callbacks are dispatched on main after initialization returns.
+        updateLinxForegroundTimer()
         loopManager = LoopDataManager(
             lastLoopCompleted: ExtensionDataManager.lastLoopCompleted,
             basalDeliveryState: pumpManager?.status.basalDeliveryState,
@@ -582,12 +593,19 @@ final class DeviceDataManager {
             return
         }
 
+        // The launch refresh and the direct reader may finish together.
+        if let mock = pumpManager as? MockPumpManager,
+           let linx = cgmManager as? LinxHealthCGMManager, linx.directDatabaseBackgroundRefreshEnabled {
+            refreshLinxMockPump(linx, pump: mock, storedDate: nil) { _ in }
+            return
+        }
+
         pumpManager.ensureCurrentPumpData() { (lastSync) in
             self.loopManager.loop()
         }
     }
 
-    private func processCGMReadingResult(_ manager: CGMManager, readingResult: CGMReadingResult, completion: @escaping () -> Void) {
+    private func processCGMReadingResult(_ manager: CGMManager, readingResult: CGMReadingResult, completion: @escaping (Date?) -> Void) {
         switch readingResult {
         case .newData(let values):
             // Use the newest sample only: never alarm on an older low from a
@@ -605,7 +623,7 @@ final class DeviceDataManager {
                 DispatchQueue.main.async {
                     self.cgmStalenessMonitor.cgmGlucoseSamplesAvailable(values)
                 }
-                completion()
+                completion(nil)
                 break
             }
             loopManager.addGlucoseSamples(values) { result in
@@ -617,16 +635,18 @@ final class DeviceDataManager {
                         self.cgmStalenessMonitor.cgmGlucoseSamplesAvailable(values)
                     }
                 }
-                completion()
+                // Only newly persisted samples can trigger a direct-reader refresh.
+                let stored = try? result.get()
+                completion(stored?.map(\.startDate).max())
             }
         case .unreliableData:
             loopManager.receivedUnreliableCGMReading()
-            completion()
+            completion(nil)
         case .noData:
-            completion()
+            completion(nil)
         case .error(let error):
             self.setLastError(error: error)
-            completion()
+            completion(nil)
         }
         updatePumpManagerBLEHeartbeatPreference()
     }
@@ -751,6 +771,7 @@ private extension DeviceDataManager {
         cgmManager?.cgmManagerDelegate = self
         cgmManager?.delegateQueue = queue
         linxGlucoseImport.select(cgmManager as? LinxHealthCGMManager)
+        updateLinxForegroundTimer()
         reportPluginInitializationComplete()
 
         glucoseStore.managedDataInterval = cgmManager?.managedDataInterval
@@ -783,6 +804,7 @@ private extension DeviceDataManager {
     func setupPump() {
         dispatchPrecondition(condition: .onQueue(.main))
 
+        updateLinxForegroundTimer()
         pumpManager?.pumpManagerDelegate = self
         pumpManager?.delegateQueue = queue
         reportPluginInitializationComplete()
@@ -1059,7 +1081,7 @@ extension DeviceDataManager: CGMManagerDelegate {
         dispatchPrecondition(condition: .onQueue(queue))
         guard manager === cgmManager else { return }
         log.default("CGMManager:%{public}@ did update with %{public}@", String(describing: type(of: manager)), String(describing: readingResult))
-        processCGMReadingResult(manager, readingResult: readingResult) {
+        processCGMReadingResult(manager, readingResult: readingResult) { _ in
             let now = Date()
             if case .newData = readingResult, now.timeIntervalSince(self.lastCGMLoopTrigger) > .minutes(4.2) {
                 self.log.default("Triggering loop from new CGM data at %{public}@", String(describing: now))
@@ -1175,7 +1197,7 @@ extension DeviceDataManager: PumpManagerDelegate {
                     completion?()
                     return
                 }
-                self.processCGMReadingResult(cgmManager, readingResult: result) {
+                self.processCGMReadingResult(cgmManager, readingResult: result) { _ in
                     if self.loopManager.lastLoopCompleted == nil || self.loopManager.lastLoopCompleted!.timeIntervalSinceNow < -.minutes(4.2) {
                         self.log.default("Triggering Loop from refreshCGM()")
                         self.checkPumpDataAndLoop()
@@ -1531,14 +1553,403 @@ extension DeviceDataManager: ServicesManagerDosingDelegate {
     
 }
 
+// MARK: - LinX minute signal
+
+// Only the selected database supplies glucose. The local LINX_F003_WAKE
+// experiment uses the notification callback without inspecting its payload.
+private final class LinxMinuteWake: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
+    private var central: CBCentralManager?
+    private let read: (@escaping (Bool) -> Void) -> Void
+    private var job: UIBackgroundTaskIdentifier = .invalid
+    private var ticket: UUID?
+    private var lastStart: [Signal: TimeInterval] = [:]
+    private var lastSuccess: TimeInterval = -.infinity
+    private var pendingFile = false
+    private var waitingForRetry = false
+    private var pendingRadio = false
+    private var pendingMinute = false
+    private var signals: [String: Int] = [:]
+
+    // Bounded, local diagnostics only. No glucose, device IDs or packet contents.
+    private func count(_ event: String) {
+        signals[event, default: 0] += 1
+        let snapshot = signals
+        Self.diagnostics.async {
+            guard let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
+            try? JSONEncoder().encode(snapshot).write(to: url.appendingPathComponent("LinxMinuteWake.json"), options: .atomic)
+        }
+    }
+    private static let diagnostics = DispatchQueue(label: "com.loopkit.LinxMinuteWake.diagnostics", qos: .utility)
+    private var stopped = false
+
+    init(read: @escaping (@escaping (Bool) -> Void) -> Void) {
+        self.read = read
+        super.init()
+        observeAppState()
+        central = CBCentralManager(delegate: self, queue: .main,
+                                   options: [CBCentralManagerOptionShowPowerAlertKey: false])
+    }
+
+    private static let service = CBUUID(string: "181F")
+    private var extended = false
+    private var nextCheck = Date().addingTimeInterval(60)
+
+    // Keep a wall-clock deadline as well as a run-loop timer. When iOS resumes
+    // discovery after suspension, the main run loop may not have fired its timer.
+    func scheduleCheck(at date: Date) {
+        nextCheck = date
+    }
+
+    private func checkDeadline() {
+        guard extended, UIApplication.shared.applicationState == .background,
+              ticket == nil, Date() >= nextCheck else { return }
+        // A due read uses the selected database even when LinX doesn't expose
+        // a connected standard CGM service. No advertisement is used as data.
+        signal(.timer)
+    }
+    private var observers: [NSObjectProtocol] = []
+
+    private func observeAppState() {
+        for event in [UIApplication.didBecomeActiveNotification, UIApplication.didEnterBackgroundNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: event, object: nil, queue: .main) { [weak self] _ in
+                self?.configureScan()
+                if event == UIApplication.didEnterBackgroundNotification {
+                    self?.signal(.timer)
+                }
+            })
+        }
+    }
+
+    // Opt-in local test. Share only a system-connected LinX link. Never
+    // initiate a connection from a scan result, read packet contents or write
+    // to the CGM control point. Only the selected SQLite stream supplies data.
+    private static let measurement = CBUUID(string: "F003")
+    private var peer: CBPeripheral?
+    private var measurementService: CBService?
+    private var characteristic: CBCharacteristic?
+    private var subscribed = false
+    private var disabled = false
+    private var connectionAttempt: UUID?
+    private var subscription: UUID?
+    private var progressTime: TimeInterval = 0
+    private var pulseTime: TimeInterval = 0
+
+    // A notification alone is not evidence that the official app still
+    // receives data. Only fresh selected-folder saves extend the lease.
+    func recordedSample(_ date: Date) {
+        guard subscribed, (0...120).contains(Date().timeIntervalSince(date)) else { return }
+        progressTime = ProcessInfo.processInfo.systemUptime
+    }
+
+    func checkSensorProgress(at uptime: TimeInterval) {
+        guard subscribed else { return }
+        if uptime - progressTime >= 150 { rejectSensor("noProgress") }
+        else if uptime - pulseTime >= 150 { rejectSensor("noPulse") }
+    }
+
+    private func monitorSubscription(_ id: UUID) {
+        guard subscription == id, subscribed, !stopped else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        checkSensorProgress(at: now)
+        guard subscription == id else { return }
+        let remaining = 150 - (now - min(progressTime, pulseTime))
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(1, remaining)) { [weak self] in
+            self?.monitorSubscription(id)
+        }
+    }
+
+
+    private func observeConnectedSensor(_ central: CBCentralManager) {
+        #if LINX_F003_WAKE
+        guard !disabled, !stopped, central.state == .poweredOn else { return }
+        let connected = central.retrieveConnectedPeripherals(withServices: [Self.service])
+        guard connected.count == 1, let sensor = connected.first else {
+            if connected.count > 1 { count("multipleCGM") }
+            if peer != nil { releaseSensor() }
+            return
+        }
+        let name = (sensor.name ?? "").lowercased()
+        guard name.hasPrefix("linx") || name.hasPrefix("aidex") else {
+            count(name.isEmpty ? "unnamedCGM" : "otherCGM")
+            if peer != nil { releaseSensor() }
+            return
+        }
+        guard peer == nil else {
+            if peer !== sensor { releaseSensor() }
+            return
+        }
+        let attempt = UUID()
+        connectionAttempt = attempt
+        peer = sensor
+        sensor.delegate = self
+        count("attach")
+        central.connect(sensor, options: nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
+            guard let self, self.connectionAttempt == attempt else { return }
+            self.rejectSensor("attachTimeout")
+        }
+        #endif
+    }
+
+    private func releaseSensor(cancel: Bool = true) {
+        connectionAttempt = nil
+        subscription = nil
+        subscribed = false
+        characteristic = nil
+        measurementService = nil
+        guard let sensor = peer else { return }
+        peer = nil
+        sensor.delegate = nil
+        if cancel, central?.state == .poweredOn { central?.cancelPeripheralConnection(sensor) }
+    }
+
+    private func rejectSensor(_ event: String) {
+        count(event)
+        disabled = true
+        releaseSensor()
+    }
+
+    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        guard peripheral === peer, !stopped else { return }
+        count("attached")
+        peripheral.discoverServices([Self.service])
+    }
+
+    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        guard peripheral === peer else { return }
+        rejectSensor("attachError")
+    }
+
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        guard peripheral === peer else { return }
+        count("lostLink")
+        releaseSensor(cancel: false)
+        // Wait for the vendor app to reconnect. Never auto-reconnect to a sensor.
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard peripheral === peer, !stopped else { return }
+        guard error == nil, let services = peripheral.services?.filter({ $0.uuid == Self.service }),
+              services.count == 1, let service = services.first else { return rejectSensor("noService") }
+        measurementService = service
+        peripheral.discoverCharacteristics([Self.measurement], for: service)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        guard peripheral === peer, service === measurementService, !stopped else { return }
+        guard error == nil, let matches = service.characteristics?.filter({ $0.uuid == Self.measurement }),
+              matches.count == 1, let value = matches.first, value.properties.contains(.notify) else {
+            return rejectSensor("noMeasurement")
+        }
+        characteristic = value
+        peripheral.setNotifyValue(true, for: value)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor value: CBCharacteristic, error: Error?) {
+        guard peripheral === peer, value === characteristic, !stopped else { return }
+        guard error == nil, value.isNotifying else { return rejectSensor("notifyError") }
+        connectionAttempt = nil
+        guard !subscribed else { return }
+        subscribed = true
+        progressTime = ProcessInfo.processInfo.systemUptime
+        pulseTime = progressTime
+        let id = UUID()
+        subscription = id
+        monitorSubscription(id)
+        count("subscribed")
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor value: CBCharacteristic, error: Error?) {
+        guard peripheral === peer, value === characteristic, subscribed, !stopped, error == nil else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        checkSensorProgress(at: now)
+        guard subscribed else { return }
+        pulseTime = now
+        count("pulse")
+        signal(.measurement)
+    }
+
+
+    private func configureScan() {
+        guard !stopped, let central, central.state == .poweredOn else { return }
+        observeConnectedSensor(central)
+        let live: Bool
+        if #available(iOS 26.0, *) {
+            live = Activity<GlucoseActivityAttributes>.activities.contains { $0.activityState == .active }
+        } else {
+            live = false
+        }
+        guard !central.isScanning || extended != live else { return }
+        if central.isScanning { central.stopScan() }
+        extended = live
+        count(live ? "liveScan" : "scan")
+        let services = [Self.service]
+        central.registerForConnectionEvents(options: [.serviceUUIDs: services])
+        if !central.retrieveConnectedPeripherals(withServices: services).isEmpty { count("connectedCGM") }
+        // Some broadcasts carry manufacturer data but omit the service list.
+        // iOS 26 permits this discovery mode during an active Live Activity.
+        central.scanForPeripherals(withServices: live ? nil : services,
+                                   options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
+    }
+
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        if central.state != .poweredOn { releaseSensor(cancel: false) }
+        configureScan()
+    }
+
+    func centralManager(_ central: CBCentralManager, connectionEventDidOccur event: CBConnectionEvent,
+                        for peripheral: CBPeripheral) {
+        guard event == .peerConnected else { return }
+        observeConnectedSensor(central)
+        signal(.bluetooth)
+    }
+
+    static func matchesCGM(_ data: [String: Any]) -> Bool {
+        if let services = data[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID], services.contains(service) { return true }
+        if let values = data[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data], values[service] != nil { return true }
+        let name = (data[CBAdvertisementDataLocalNameKey] as? String)?.lowercased() ?? ""
+        if name.hasPrefix("linx") || name.hasPrefix("aidex") { return true }
+        // The vendor prefix alone is not a sensor identity. It may prompt a
+        // read but the selected database stream is the only source of samples.
+        guard let manufacturer = data[CBAdvertisementDataManufacturerDataKey] as? Data else { return false }
+        return manufacturer.count >= 10 && manufacturer.starts(with: [0x59, 0x00])
+    }
+
+    func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
+                        advertisementData: [String: Any], rssi RSSI: NSNumber) {
+        guard !stopped else { return }
+        // Service the existing timer first if the main run loop was suspended.
+        // Only a matching CGM advertisement may trigger an early radio read.
+        checkDeadline()
+        guard !extended || Self.matchesCGM(advertisementData) else { return }
+        if signals["seenCGM"] == nil { count("seenCGM") }
+        signal(.bluetooth)
+    }
+
+    enum Signal: String { case bluetooth, timer, health, watch, file, measurement }
+    func signal(_ source: Signal) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        let now = ProcessInfo.processInfo.systemUptime
+        let pulse = source == .measurement
+        guard !stopped, pulse || source == .timer || source == .file || source == .health || UIApplication.shared.applicationState != .active else { return }
+        // One signal per burst. Never suppress the next minute after a late import.
+        if pulse, now - (lastStart[.measurement] ?? -.infinity) < 5 { return }
+        // A check at lock time, or a late backfill, must not suppress the next
+        // scheduled minute. Suppress bursts of opportunistic signals as before.
+        let due = source == .timer && Date() >= nextCheck
+        // A commit is a concrete change. A nearby stale read or upload must
+        // not swallow it. Collapse changes that precede the same SQLite read.
+        guard pulse || source == .file || due || (now - lastSuccess >= 25 && now - (lastStart[source] ?? -.infinity) >= 30) else { return }
+        if let current = ticket {
+            // A real change can land between the first empty read and the
+            // scheduled retry. Consume the same retry without extending the grant.
+            if pulse || source == .file || source == .health {
+                pendingFile = true
+                if waitingForRetry { expediteRetry(current) }
+            }
+            if due { pendingMinute = true }
+            if source == .bluetooth { pendingRadio = true }
+            return
+        }
+        if due { nextCheck = Date().addingTimeInterval(60) }
+        lastStart[source] = now
+        count(source.rawValue)
+        let token = UUID()
+        ticket = token
+        job = UIApplication.shared.beginBackgroundTask(withName: "LinX selected stream refresh") { [weak self] in
+            self?.finish(token, expired: true)
+        }
+        // The LinX app needs a moment to commit its row after the broadcast.
+        let delay: TimeInterval = source == .bluetooth ? 2 : (pulse ? 1 : (source == .file ? 0.1 : 0))
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            self?.attempt(token, retry: true)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 18) { [weak self] in self?.finish(token, expired: true) }
+    }
+
+    private func expediteRetry(_ token: UUID) {
+        guard token == ticket, waitingForRetry else { return }
+        waitingForRetry = false
+        // Coalesce WAL writes in the same transaction.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            self?.attempt(token, retry: false)
+        }
+    }
+
+    private func attempt(_ token: UUID, retry: Bool) {
+        guard ticket == token else { return }
+        pendingFile = false
+        read { [weak self] updated in
+            DispatchQueue.main.async {
+                guard let self, self.ticket == token else { return }
+                if updated {
+                    self.lastSuccess = ProcessInfo.processInfo.systemUptime
+                    self.count("stored")
+                }
+                if !updated { self.count("noNewRow") }
+                // Timer, Health and watch callbacks can also precede the SQLite
+                // commit. Retry once inside the original bounded execution grant.
+                if retry && !updated {
+                    self.waitingForRetry = true
+                    if self.pendingFile {
+                        self.expediteRetry(token)
+                    } else {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+                            guard let self, self.ticket == token, self.waitingForRetry else { return }
+                            self.waitingForRetry = false
+                            self.attempt(token, retry: false)
+                        }
+                    }
+                } else {
+                    self.finish(token)
+                }
+            }
+        }
+    }
+
+    private func finish(_ token: UUID, expired: Bool = false) {
+        guard ticket == token else { return }
+        ticket = nil
+        waitingForRetry = false
+        let id = job
+        job = .invalid
+        if id != .invalid { UIApplication.shared.endBackgroundTask(id) }
+        // An upload can span the next deadline. Drain at most one missed
+        // minute, unless the completed read already advanced the deadline.
+        let minute = pendingMinute && Date() >= nextCheck
+        let file = pendingFile
+        pendingFile = false
+        let radio = pendingRadio
+        pendingMinute = false
+        pendingRadio = false
+        guard !expired, !stopped else { return }
+        if minute { signal(.timer) }
+        else if file { signal(.file) }
+        else if radio { signal(.bluetooth) }
+    }
+
+    deinit { stop() }
+
+    func stop() {
+        stopped = true
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+        observers.removeAll()
+        releaseSensor()
+        central?.delegate = nil
+        if central?.isScanning == true { central?.stopScan() }
+        central = nil
+        if let ticket { finish(ticket) }
+    }
+}
+
 // MARK: - LinX Direct background refresh
 
 extension DeviceDataManager {
     static let linxRefreshIdentifier = "com.loopkit.background-task.linx-direct.app-refresh"
 
-    static func scheduleLinxRefresh() {
+    static func scheduleLinxRefresh(virtualPump: Bool = false) {
         let request = BGAppRefreshTaskRequest(identifier: linxRefreshIdentifier)
-        request.earliestBeginDate = Date(timeIntervalSinceNow: .minutes(5))
+        request.earliestBeginDate = Date(timeIntervalSinceNow: virtualPump ? 60 : .minutes(5))
         do {
             try BGTaskScheduler.shared.submit(request)
         } catch {
@@ -1546,12 +1957,81 @@ extension DeviceDataManager {
         }
     }
 
+    // Activation alone misses readings when the graph stays on screen.
+    private func updateLinxForegroundTimer() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard pumpManager is MockPumpManager,
+              let linx = cgmManager as? LinxHealthCGMManager, linx.directDatabaseBackgroundRefreshEnabled else {
+            (cgmManager as? LinxHealthCGMManager)?.observeDirectFiles(nil)
+            linxMinuteWake?.stop()
+            linxMinuteWake = nil
+            linxGlucoseImport.directWake = nil
+            linxForegroundTimer?.invalidate()
+            linxForegroundTimer = nil
+            return
+        }
+        if linxMinuteWake == nil {
+            let wake = LinxMinuteWake { [weak self] done in
+                guard let self, let pump = self.pumpManager as? MockPumpManager, pump.isOnboarded,
+                      let selected = self.cgmManager as? LinxHealthCGMManager,
+                      selected.directDatabaseBackgroundRefreshEnabled else { return done(false) }
+                let cycle = DispatchGroup()
+                cycle.enter()
+                self.refreshLinxData(requirePump: pump, onStored: { stored in
+                    // GlucoseStore has already enqueued the regular upload. Do not send twice.
+                    cycle.notify(queue: .main) {
+                        self.remoteDataServicesManager.uploadGroup.notify(queue: .main) { done(stored) }
+                    }
+                }, completion: { _ in cycle.leave() })
+            }
+            linxMinuteWake = wake
+            linxGlucoseImport.directWake = { [weak wake] in wake?.signal(.health) }
+        }
+        linx.observeDirectFiles { [weak wake = linxMinuteWake] in wake?.signal(.file) }
+        guard linxForegroundTimer == nil else { return }
+        // Use the same bounded retry for late SQLite commits on screen and
+        // while locked. The timer itself cannot wake a suspended process.
+        let timer = Timer(timeInterval: 60, repeats: true) { [weak self] timer in
+            guard let self else { return timer.invalidate() }
+            guard self.pumpManager is MockPumpManager else { return }
+            self.linxMinuteWake?.signal(.timer)
+        }
+        timer.fireDate = Date(timeIntervalSinceNow: 60)
+        timer.tolerance = 1
+        linxForegroundTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+        if let latest = glucoseStore.latestGlucose?.startDate {
+            alignLinxTimer(after: latest)
+        }
+    }
+
+    func refreshLinxForWatchIfNeeded() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard let wake = linxMinuteWake, pumpManager is MockPumpManager,
+              let linx = cgmManager as? LinxHealthCGMManager, linx.directDatabaseBackgroundRefreshEnabled,
+              Date().timeIntervalSince(glucoseStore.latestGlucose?.startDate ?? .distantPast) >= 60 else { return }
+        wake.signal(.watch)
+    }
+
+    private func alignLinxTimer(after reading: Date) {
+        // Aim just after the next database commit, rather than a minute after launch.
+        let age = Date().timeIntervalSince(reading)
+        guard age >= 0 else { return }
+        // Backfills may already be more than one period old. Modulo would
+        // incorrectly delay the first overdue check by another full period.
+        let wait = max(1, 64 - age)
+        let next = Date(timeIntervalSinceNow: wait)
+        linxForegroundTimer?.fireDate = next
+        linxMinuteWake?.scheduleCheck(at: next)
+    }
+
     private func updateLinxRefreshSchedule() {
+        updateLinxForegroundTimer()
         guard let linx = cgmManager as? LinxHealthCGMManager, linx.directDatabaseBackgroundRefreshEnabled else {
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.linxRefreshIdentifier)
             return
         }
-        Self.scheduleLinxRefresh()
+        Self.scheduleLinxRefresh(virtualPump: pumpManager is MockPumpManager)
     }
 
     func handleLinxRefresh(_ task: BGTask) {
@@ -1568,27 +2048,68 @@ extension DeviceDataManager {
             }
         }
         task.expirationHandler = { finish(false) }
-        refreshLinxData(completion: finish)
+        refreshLinxData(completion: { [weak self] success in
+            guard let self, self.pumpManager is MockPumpManager else { return finish(success) }
+            self.remoteDataServicesManager.uploadGroup.notify(queue: .main) { finish(success) }
+        })
     }
 
-    private func refreshLinxData(completion: @escaping (Bool) -> Void = { _ in }) {
+    // MockPumpManager has no Bluetooth heartbeat. Reuse Loop's regular cycle
+    // and its CGM cadence, only for the selected direct reader and virtual pump.
+    private func refreshLinxMockPump(_ linx: LinxHealthCGMManager, pump: MockPumpManager,
+                                     storedDate: Date?, completion: @escaping (Bool) -> Void) {
+        DispatchQueue.main.async {
+            guard self.cgmManager === linx, self.pumpManager === pump, pump.isOnboarded,
+                  linx.directDatabaseBackgroundRefreshEnabled,
+                  !self.crashRecoveryManager.pendingCrashRecovery else { return completion(false) }
+            let now = Date()
+            if let storedDate {
+                let age = now.timeIntervalSince(storedDate)
+                guard age >= 0, age <= LoopCoreConstants.inputDataRecencyInterval else { return completion(true) }
+            }
+            let last = max(self.linxMockTrigger, self.loopManager.lastLoopCompleted ?? .distantPast)
+            guard now.timeIntervalSince(last) > .minutes(4.2) else { return completion(true) }
+            self.linxMockTrigger = now
+            pump.ensureCurrentPumpData { sync in
+                DispatchQueue.main.async {
+                    guard sync != nil, self.cgmManager === linx, self.pumpManager === pump,
+                          linx.directDatabaseBackgroundRefreshEnabled,
+                          !self.crashRecoveryManager.pendingCrashRecovery else { return completion(false) }
+                    self.loopManager.loop { completion(true) }
+                }
+            }
+        }
+    }
+
+    private func refreshLinxData(requirePump: MockPumpManager? = nil,
+                                 didRead: (() -> Void)? = nil,
+                                 onStored: ((Bool) -> Void)? = nil,
+                                 completion: @escaping (Bool) -> Void = { _ in }) {
         guard let linx = cgmManager as? LinxHealthCGMManager, linx.directDatabaseBackgroundRefreshEnabled else {
+            onStored?(false)
             completion(true)
             return
         }
-        linx.fetchNewDataIfNeeded { [weak self] result in
-            guard let self, self.cgmManager === linx else {
+        linx.fetchDirectIfNeeded(didRead: didRead) { [weak self] result in
+            guard let self, self.cgmManager === linx,
+                  requirePump == nil || self.pumpManager === requirePump else {
+                onStored?(false)
                 completion(false)
                 return
             }
-            // Use the normal store, urgent-low checks and upload delegate. Pump
-            // heartbeats continue to drive refreshCGM and its loop timing.
-            self.processCGMReadingResult(linx, readingResult: result) {
-                if case .error = result {
-                    completion(false)
-                } else {
-                    completion(true)
+            let mock = self.pumpManager as? MockPumpManager
+            self.processCGMReadingResult(linx, readingResult: result) { storedDate in
+                if let storedDate, let mock {
+                    DispatchQueue.main.async {
+                        guard self.cgmManager === linx, self.pumpManager === mock else { return }
+                        self.linxMinuteWake?.recordedSample(storedDate)
+                        self.alignLinxTimer(after: storedDate)
+                    }
                 }
+                onStored?(storedDate != nil)
+                if case .error = result { return completion(false) }
+                guard let mock, let storedDate else { return completion(true) }
+                self.refreshLinxMockPump(linx, pump: mock, storedDate: storedDate, completion: completion)
             }
         }
     }

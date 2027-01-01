@@ -15,6 +15,7 @@ import os.log
 
 
 class LoopDataManager {
+    private var contextRequestInFlight = false
     let carbStore: CarbStore
 
     let glucoseStore: GlucoseStore
@@ -169,17 +170,22 @@ extension LoopDataManager {
     }
 
     func requestContextUpdate(completion: @escaping () -> Void = { }) {
-        try? WCSession.default.sendContextRequestMessage(WatchContextRequestUserInfo(), completionHandler: { (result) in
-            DispatchQueue.main.async {
-                switch result {
-                case .success(let context):
-                    self.updateContext(context)
-                case .failure:
-                    break
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard !contextRequestInFlight else { completion(); return }
+        contextRequestInFlight = true
+        do {
+            try WCSession.default.sendContextRequestMessage(WatchContextRequestUserInfo()) { result in
+                DispatchQueue.main.async {
+                    self.contextRequestInFlight = false
+                    if case .success(let context) = result { self.updateContext(context) }
+                    completion()
                 }
-                completion()
             }
-        })
+        } catch {
+            // Activation and reachability can finish after willActivate.
+            contextRequestInFlight = false
+            completion()
+        }
     }
 }
 

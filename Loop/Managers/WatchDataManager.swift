@@ -221,13 +221,14 @@ final class WatchDataManager: NSObject {
             log.default("transferCurrentComplicationUserInfo")
             session.transferCurrentComplicationUserInfo(context.rawValue)
             lastComplicationContext = context
-        } else {
-            do {
-                log.default("updateApplicationContext")
-                try session.updateApplicationContext(context.rawValue)
-            } catch let error {
-                log.error("%{public}@", String(describing: error))
-            }
+        }
+        // Complication transfers are queued separately and don't update the
+        // latest context used by the app when it starts or reconnects.
+        do {
+            log.default("updateApplicationContext")
+            try session.updateApplicationContext(context.rawValue)
+        } catch {
+            log.error("%{public}@", String(describing: error))
         }
     }
 
@@ -257,7 +258,10 @@ final class WatchDataManager: NSObject {
 
             dosingDecision.carbsOnBoard = carbsOnBoard
 
-            context.cgmManagerState = self.deviceManager.cgmManager?.rawValue
+            // The folder bookmark and stream selection belong only on the phone.
+            if !(self.deviceManager.cgmManager is LinxHealthCGMManager) {
+                context.cgmManagerState = self.deviceManager.cgmManager?.rawValue
+            }
         
             let settings = self.deviceManager.loopManager.settings
 
@@ -480,6 +484,9 @@ extension WatchDataManager: WCSessionDelegate {
                 replyHandler([:])
             }
         case WatchContextRequestUserInfo.name?:
+            // Reply immediately from the store. A new import follows the normal
+            // glucose notification path, without delaying the watch reply.
+            DispatchQueue.main.async { self.deviceManager.refreshLinxForWatchIfNeeded() }
             self.createWatchContext { (context) in
                 // Send back the updated prediction and recommended bolus
                 replyHandler(context.rawValue)
@@ -545,6 +552,7 @@ extension WatchDataManager: WCSessionDelegate {
     }
 
     func sessionReachabilityDidChange(_ session: WCSession) {
+        if session.isReachable { sendWatchContextIfNeeded() }
         sendSettingsIfNeeded()
         sendSupportedBolusVolumesIfNeeded()
     }

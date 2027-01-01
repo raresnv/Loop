@@ -436,6 +436,13 @@ class LoopAppManager: NSObject {
 
     // Register before didFinishLaunching returns, including launches without a scene.
     func registerLinxRefresh() {
+        // Remove the previous local diagnostic on the first launch after update.
+        if let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent("LinxTiming81.json"))
+        }
+        // Retire the pending interruption reminder from versions 79 and 80.
+        let reminder = (Bundle.main.bundleIdentifier ?? "Loop") + ".linx-sync.readings.check"
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [reminder])
         let registered = BGTaskScheduler.shared.register(
             forTaskWithIdentifier: DeviceDataManager.linxRefreshIdentifier, using: .main
         ) { [weak self] task in

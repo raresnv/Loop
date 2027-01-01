@@ -47,6 +47,7 @@ enum LinxDirectReadDecision: Equatable {
 struct LinxDirectAcceptedReadings: Equatable {
     let decision: LinxDirectReadDecision
     let readings: [LinxDirectReading]
+    var excludedTimestampCount = 0
 }
 
 struct LinxDirectStreamSummary: Equatable {
@@ -54,10 +55,25 @@ struct LinxDirectStreamSummary: Equatable {
     let decision: LinxDirectReadDecision
     let latestReading: LinxDirectReading?
     let readingCount: Int
+    let excludedTimestampCount: Int
 }
 
 struct LinxDirectDatabaseReader {
     private static let maxRowsPerTable = 1200
+
+    // LinX normally writes one measurement per minute. A reconnect can
+    // assign near-identical write times to an entire history. These times
+    // are not usable for trend estimation. Never estimate replacement dates.
+    static let minimumSampleSpacing: TimeInterval = 10
+
+    // The reader returns chronological samples. Never replay a whole folder
+    // on first setup or when a local history has been cleared.
+    static func pending<T>(_ samples: [T], stored: Date?, seen: Date?, date: (T) -> Date) -> [T] {
+        guard let cutoff = [stored, seen].compactMap({ $0 }).max() else {
+            return Array(samples.suffix(1))
+        }
+        return samples.filter { date($0).timeIntervalSince(cutoff) >= minimumSampleSpacing }
+    }
 
     func rows(inFolder folderURL: URL) throws -> [LinxDirectDatabaseRow] {
         let root = folderURL.resolvingSymlinksInPath()
@@ -138,23 +154,35 @@ struct LinxDirectDatabaseReader {
             return LinxDirectAcceptedReadings(decision: .ambiguousSource, readings: [])
         }
 
-        // Repeated rows can occur across imports. Never choose between conflicting
-        // values at the same instant, even for an explicitly selected stream.
         var byDate: [Date: LinxDirectReading] = [:]
+        var excluded = Set<Date>()
         for row in inspection.rows {
             guard let reading = reading(from: row, matching: stream, now: now) else { continue }
             if let previous = byDate[reading.date], previous.mgdl != reading.mgdl {
-                return LinxDirectAcceptedReadings(decision: .ambiguousSource, readings: [])
+                excluded.insert(reading.date)
             }
             byDate[reading.date] = reading
         }
-        let readings = byDate.values.sorted { $0.date < $1.date }
 
-        guard !readings.isEmpty else {
-            return LinxDirectAcceptedReadings(decision: .noData, readings: [])
+        // Test adjacent timestamps before dropping any rows, so both ends
+        // and every member of a chain are excluded, regardless of row order.
+        let ordered = byDate.values.sorted { $0.date < $1.date }
+        for (lhs, rhs) in zip(ordered, ordered.dropFirst())
+            where rhs.date.timeIntervalSince(lhs.date) < Self.minimumSampleSpacing {
+            excluded.insert(lhs.date)
+            excluded.insert(rhs.date)
         }
-
-        return LinxDirectAcceptedReadings(decision: .accepted, readings: readings)
+        let readings = ordered.filter { !excluded.contains($0.date) }
+        let decision: LinxDirectReadDecision
+        if !readings.isEmpty {
+            decision = .accepted
+        } else if ordered.count == 1 && !excluded.isEmpty {
+            decision = .ambiguousSource
+        } else {
+            decision = .noData
+        }
+        return LinxDirectAcceptedReadings(decision: decision, readings: readings,
+                                          excludedTimestampCount: excluded.count)
     }
 
     func streamSummaries(
@@ -188,7 +216,8 @@ struct LinxDirectDatabaseReader {
             stream: resolvedStream,
             decision: acceptedReadings.decision,
             latestReading: acceptedReadings.readings.last,
-            readingCount: acceptedReadings.readings.count
+            readingCount: acceptedReadings.readings.count,
+            excludedTimestampCount: acceptedReadings.excludedTimestampCount
         )
     }
 
@@ -230,10 +259,15 @@ struct LinxDirectDatabaseReader {
             return nil
         }
 
+        // A saved createTime fingerprint is a legacy stream selector. In the
+        // LinX schema it dates the database write, which can replay a whole
+        // gap at once. Only the time column dates the sensor measurement.
+        // Fail closed on missing/invalid time. Never invent or shift samples.
+        let measurementColumn = stream.timestampColumn == "createTime" ? "time" : stream.timestampColumn
         guard
             let rawValue = numericValue(row.values[stream.valueColumn]),
             let mgdl = normalizeGlucose(rawValue, column: stream.valueColumn, values: row.values),
-            let date = parseDate(row.values[stream.timestampColumn]),
+            let date = parseDate(row.values[measurementColumn]),
             mgdl >= 20,
             mgdl <= 600,
             date <= now

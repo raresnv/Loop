@@ -843,22 +843,23 @@ extension LoopDataManager {
     /// Executes an analysis of the current data, and recommends an adjustment to the current
     /// temporary basal rate.
     ///
-    func loop() {
+    func loop(completion: (() -> Void)? = nil) {
 
         if let lastLoopCompleted, Date().timeIntervalSince(lastLoopCompleted) < .minutes(2) {
             print("Looping too fast!")
         }
 
         let available = loopLock.withLockIfAvailable {
-            loopInternal()
+            loopInternal(completion: completion)
             return true
         }
         if available == nil {
             print("Loop attempted while already looping!")
+            completion?()
         }
     }
 
-    func loopInternal() {
+    func loopInternal(completion: (() -> Void)? = nil) {
         
         dataAccessQueue.async {
 
@@ -892,6 +893,10 @@ extension LoopDataManager {
             }
 
             self.finishLoop(startDate: startDate, dosingDecision: dosingDecision, error: error)
+            // Keep a background refresh alive through the queued remote forecast update.
+            if let completion {
+                self.dataAccessQueue.async { completion() }
+            }
         }
     }
 

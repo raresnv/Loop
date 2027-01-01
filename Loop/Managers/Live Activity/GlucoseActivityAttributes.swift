@@ -16,8 +16,8 @@ public struct GlucoseActivityAttributes: ActivityAttributes {
         // Meta data
         public let date: Date
         public let ended: Bool
-        public let preset: Preset?
-        public let glucoseRanges: [GlucoseRangeValue]
+        public fileprivate(set) var preset: Preset?
+        public fileprivate(set) var glucoseRanges: [GlucoseRangeValue]
         
         // Dynamic island data
         public let currentGlucose: Double
@@ -34,8 +34,8 @@ public struct GlucoseActivityAttributes: ActivityAttributes {
         public let bottomRow: [BottomRowItem]
         
         // Chart view
-        public let glucoseSamples: [GlucoseSampleAttributes]
-        public let predicatedGlucose: [Double]
+        public fileprivate(set) var glucoseSamples: [GlucoseSampleAttributes]
+        public fileprivate(set) var predicatedGlucose: [Double]
         public let predicatedStartDate: Date?
         public let predicatedInterval: TimeInterval?
         public let yAxisMarks: [Double]
@@ -146,4 +146,64 @@ public struct BottomRowItem: Codable, Hashable {
 public struct GlucoseSampleAttributes: Codable, Hashable {
     public let x: Date
     public let y: Double
+}
+
+extension GlucoseActivityAttributes {
+    // ActivityKit rejects the entire update above 4 KB. Include static attributes
+    // and reserve space for framing. Only thin the display copy of the chart.
+    func fittingContent(_ state: ContentState) throws -> ContentState {
+        let encoder = JSONEncoder()
+        let budget = 3800 - (try encoder.encode(self).count)
+        var display = state
+        let history = state.glucoseSamples
+        var limit = min(history.count, 100)
+        display.glucoseSamples = Self.chartPoints(history, limit: limit)
+        if try encoder.encode(display).count <= budget { return display }
+
+        // ChartView clips predictions at four hours, extended to the half hour.
+        // Leave the separate eventualGlucose value and prediction spacing intact.
+        if let interval = state.predicatedInterval, interval >= 1 {
+            let visible = Int(ceil(4.5 * 3600 / interval))
+            display.predicatedGlucose = Array(state.predicatedGlucose.prefix(visible))
+        }
+        while try encoder.encode(display).count > budget {
+            if limit > 8 {
+                limit = max(8, limit / 2)
+                display.glucoseSamples = Self.chartPoints(history, limit: limit)
+            } else if !display.glucoseRanges.isEmpty || display.preset != nil {
+                // Omit all bands together rather than drawing a partial schedule.
+                display.glucoseRanges = []
+                display.preset = nil
+            } else if !display.predicatedGlucose.isEmpty {
+                display.predicatedGlucose = []
+            } else {
+                throw PayloadError.oversized
+            }
+        }
+        return display
+    }
+
+    private enum PayloadError: Error { case oversized }
+
+    // Retain original timestamps and values, including both endpoints and the
+    // lowest and highest samples in each contiguous bucket. Never average.
+    private static func chartPoints(_ points: [GlucoseSampleAttributes], limit: Int) -> [GlucoseSampleAttributes] {
+        guard points.count > limit else { return points }
+        let buckets = (limit - 2) / 2
+        var result = [points[0]]
+        for index in 0..<buckets {
+            let start = 1 + index * (points.count - 2) / buckets
+            let end = 1 + (index + 1) * (points.count - 2) / buckets
+            var low = start
+            var high = start
+            for i in start..<end {
+                if points[i].y < points[low].y { low = i }
+                if points[i].y >= points[high].y { high = i }
+            }
+            result.append(points[min(low, high)])
+            if low != high { result.append(points[max(low, high)]) }
+        }
+        result.append(points[points.count - 1])
+        return result
+    }
 }
